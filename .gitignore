@@ -1,0 +1,19 @@
+# Go
+/daemon/bin/
+/daemon/gen/
+
+# Flutter / Dart
+/app/.dart_tool/
+/app/build/
+/app/.flutter-plugins
+/app/.flutter-plugins-dependencies
+/app/lib/gen/
+
+# Packaging
+/packaging/deb/out/
+*.deb
+
+# Editors
+.idea/
+.vscode/
+*.swp

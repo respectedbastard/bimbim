@@ -1,0 +1,197 @@
+syntax = "proto3";
+
+// Контракт между GUI и привилегированным демоном vpnd.
+// Демон принимает только структурированный профиль и сам собирает
+// конфиг sing-box: сырой конфиг движка через этот API не передаётся.
+package vpn.v1;
+
+option go_package = "vpnclient/daemon/gen/vpn/v1;vpnv1";
+
+import "google/protobuf/timestamp.proto";
+
+service VpnDaemon {
+  // Поднимает туннель. Если туннель уже поднят, переключает его на новый профиль.
+  rpc Connect(ConnectRequest) returns (ConnectResponse);
+  // Опускает туннель и снимает kill switch.
+  rpc Disconnect(DisconnectRequest) returns (DisconnectResponse);
+  rpc GetStatus(GetStatusRequest) returns (Status);
+  // Сразу отправляет текущий статус, затем каждое изменение.
+  rpc WatchStatus(WatchStatusRequest) returns (stream Status);
+  // Сначала отправляет буфер последних записей, затем новые.
+  rpc WatchLogs(WatchLogsRequest) returns (stream LogEntry);
+  rpc GetVersion(GetVersionRequest) returns (Version);
+}
+
+// ---------- Профиль сервера ----------
+
+message Profile {
+  string id = 1;    // UUID, генерирует GUI
+  string name = 2;
+  string server = 3; // домен или IP
+  uint32 port = 4;
+  oneof protocol {
+    Vless vless = 10;
+    Hysteria2 hysteria2 = 11;
+  }
+}
+
+message Vless {
+  string uuid = 1;
+  string flow = 2;   // "" или "xtls-rprx-vision"
+  Tls tls = 3;       // не задан — без TLS
+  Transport transport = 4; // не задан — TCP
+  string packet_encoding = 5; // "", "xudp", "packetaddr"
+}
+
+message Hysteria2 {
+  string password = 1;
+  Tls tls = 2;              // для Hysteria2 обязателен
+  uint32 up_mbps = 3;       // 0 — BBR
+  uint32 down_mbps = 4;
+  string obfs_type = 5;     // "" или "salamander"
+  string obfs_password = 6;
+  repeated string server_ports = 7; // port hopping, например "20000:30000"
+}
+
+message Tls {
+  string server_name = 1;
+  repeated string alpn = 2;
+  bool insecure = 3;
+  string utls_fingerprint = 4; // "", "chrome", "firefox", ...
+  Reality reality = 5;         // задан — Reality вместо обычного TLS
+}
+
+message Reality {
+  string public_key = 1;
+  string short_id = 2;
+}
+
+message Transport {
+  oneof kind {
+    WsTransport ws = 1;
+    GrpcTransport grpc = 2;
+    HttpUpgradeTransport http_upgrade = 3;
+    HttpTransport http = 4;
+  }
+}
+
+message WsTransport {
+  string path = 1;
+  string host = 2;
+  uint32 max_early_data = 3;
+  string early_data_header_name = 4;
+}
+
+message GrpcTransport {
+  string service_name = 1;
+}
+
+message HttpUpgradeTransport {
+  string path = 1;
+  string host = 2;
+}
+
+message HttpTransport {
+  string path = 1;
+  repeated string host = 2;
+}
+
+// ---------- Настройки подключения ----------
+
+enum RoutingMode {
+  ROUTING_MODE_UNSPECIFIED = 0;
+  ROUTING_MODE_FULL = 1;          // весь трафик через VPN
+  ROUTING_MODE_BYPASS_LIST = 2;   // всё через VPN, кроме bypass_domains
+}
+
+message ConnectionSettings {
+  RoutingMode routing_mode = 1;
+  // Домены в формате "example.com" (включая поддомены).
+  repeated string bypass_domains = 2;
+  // DNS внутри туннеля: "https://1.1.1.1/dns-query", "tls://8.8.8.8", "9.9.9.9".
+  // Пусто — DoH Cloudflare.
+  string dns_server = 3;
+  bool kill_switch = 4;
+  bool auto_reconnect = 5;
+  bool ipv6 = 6;
+  // URL для проверки доступности через туннель (ответ 204/200).
+  // Пусто — значение по умолчанию демона.
+  string health_check_url = 7;
+}
+
+message ConnectRequest {
+  Profile profile = 1;
+  ConnectionSettings settings = 2;
+}
+
+message ConnectResponse {}
+
+message DisconnectRequest {}
+message DisconnectResponse {}
+
+// ---------- Статус ----------
+
+enum State {
+  STATE_UNSPECIFIED = 0;
+  STATE_DISCONNECTED = 1;
+  STATE_CONNECTING = 2;
+  STATE_CONNECTED = 3;
+  STATE_RECONNECTING = 4;
+  STATE_DISCONNECTING = 5;
+}
+
+enum ErrorCode {
+  ERROR_CODE_UNSPECIFIED = 0;
+  ERROR_CODE_INVALID_PROFILE = 1;     // фатальная, без повторов
+  ERROR_CODE_DNS_RESOLVE = 2;         // не удалось разрешить адрес сервера
+  ERROR_CODE_SERVER_UNREACHABLE = 3;
+  ERROR_CODE_HANDSHAKE = 4;           // TLS/Reality/аутентификация
+  ERROR_CODE_TUN = 5;                 // не удалось создать TUN или маршруты
+  ERROR_CODE_HEALTH_CHECK = 6;        // туннель поднят, но трафик не идёт
+  ERROR_CODE_INTERNAL = 7;
+}
+
+message Error {
+  ErrorCode code = 1;
+  string message = 2; // технический текст для лога; GUI показывает текст по code
+}
+
+message Status {
+  State state = 1;
+  string profile_id = 2;
+  google.protobuf.Timestamp connected_since = 3; // задан только в CONNECTED
+  Error last_error = 4;
+  bool kill_switch_active = 5;
+  uint32 reconnect_attempt = 6;
+}
+
+message GetStatusRequest {}
+message WatchStatusRequest {}
+
+// ---------- Логи и версия ----------
+
+enum LogLevel {
+  LOG_LEVEL_UNSPECIFIED = 0;
+  LOG_LEVEL_DEBUG = 1;
+  LOG_LEVEL_INFO = 2;
+  LOG_LEVEL_WARN = 3;
+  LOG_LEVEL_ERROR = 4;
+}
+
+message LogEntry {
+  google.protobuf.Timestamp time = 1;
+  LogLevel level = 2;
+  string message = 3;
+}
+
+message WatchLogsRequest {
+  LogLevel min_level = 1;
+}
+
+message GetVersionRequest {}
+
+message Version {
+  string daemon = 1;
+  string sing_box = 2;
+  uint32 api = 3; // увеличивается при несовместимых изменениях контракта
+}

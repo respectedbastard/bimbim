@@ -1,0 +1,30 @@
+[Unit]
+Description=VPN Client daemon
+After=network.target dbus.service
+Wants=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/vpnclient/vpnd
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=vpnd
+RuntimeDirectoryMode=0755
+
+# TUN, маршруты, nftables и сокет с группой.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE CAP_CHOWN CAP_FOWNER
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

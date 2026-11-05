@@ -1,0 +1,388 @@
+// Package manager реализует автомат состояний подключения: запуск движка,
+// проверку доступности, переподключение с backoff и управление kill switch.
+//
+// Любое состояние, кроме DISCONNECTED, означает «пользователь хочет быть в VPN».
+// Kill switch (если включён в настройках) активен во всех этих состояниях
+// и снимается только при Disconnect или фатальной ошибке.
+package manager
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"time"
+
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	vpnv1 "vpnclient/daemon/gen/vpn/v1"
+	"vpnclient/daemon/internal/configbuilder"
+	"vpnclient/daemon/internal/engine"
+	"vpnclient/daemon/internal/logbuf"
+)
+
+type KillSwitch interface {
+	Enable() error
+	Disable() error
+}
+
+type Timings struct {
+	// Как часто проверять туннель в состоянии CONNECTED.
+	CheckInterval time.Duration
+	CheckTimeout  time.Duration
+	// Сколько проверок подряд должно провалиться, чтобы переподключиться.
+	FailThreshold int
+	BackoffMin    time.Duration
+	BackoffMax    time.Duration
+}
+
+var DefaultTimings = Timings{
+	CheckInterval: 10 * time.Second,
+	CheckTimeout:  8 * time.Second,
+	FailThreshold: 2,
+	BackoffMin:    time.Second,
+	BackoffMax:    30 * time.Second,
+}
+
+type Manager struct {
+	engine  engine.Engine
+	ks      KillSwitch
+	log     *logbuf.Buffer
+	timings Timings
+
+	// ops сериализует Connect/Disconnect: пока одна операция ждёт остановки
+	// сессии с отпущенным mu, другая не должна вклиниться.
+	ops      sync.Mutex
+	mu       sync.Mutex
+	status   *vpnv1.Status
+	subs     map[chan *vpnv1.Status]struct{}
+	session  *session
+	ksActive bool
+}
+
+type session struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+	wake   chan struct{}
+}
+
+func New(e engine.Engine, ks KillSwitch, log *logbuf.Buffer, t Timings) *Manager {
+	return &Manager{
+		engine:  e,
+		ks:      ks,
+		log:     log,
+		timings: t,
+		status:  &vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED},
+		subs:    make(map[chan *vpnv1.Status]struct{}),
+	}
+}
+
+// ErrInvalidProfile возвращается, если профиль или настройки некорректны.
+var ErrInvalidProfile = configbuilder.ErrInvalidProfile
+
+// Connect поднимает туннель (или переключает его на новый профиль).
+// Возвращается сразу: дальнейший ход подключения виден в статусе.
+func (m *Manager) Connect(p *vpnv1.Profile, s *vpnv1.ConnectionSettings) error {
+	if s == nil {
+		s = &vpnv1.ConnectionSettings{}
+	}
+	config, err := configbuilder.Build(p, s)
+	if err != nil {
+		m.log.Errorf("connect rejected: %v", err)
+		m.update(func(st *vpnv1.Status) {
+			st.LastError = &vpnv1.Error{Code: vpnv1.ErrorCode_ERROR_CODE_INVALID_PROFILE, Message: err.Error()}
+		})
+		return err
+	}
+	checkURL := s.HealthCheckUrl
+	if checkURL == "" {
+		checkURL = configbuilder.DefaultCheckURL
+	}
+
+	m.ops.Lock()
+	defer m.ops.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopSessionLocked()
+
+	m.log.Infof("connecting to profile %s (%s:%d)", p.Id, p.Server, p.Port)
+	m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_CONNECTING, ProfileId: p.Id})
+	if err := m.setKillSwitchLocked(s.KillSwitch); err != nil {
+		// Пользователь просил гарантию от утечек, а дать её мы не можем.
+		m.setLocked(&vpnv1.Status{
+			State: vpnv1.State_STATE_DISCONNECTED, ProfileId: p.Id,
+			LastError: &vpnv1.Error{Code: vpnv1.ErrorCode_ERROR_CODE_INTERNAL, Message: "kill switch: " + err.Error()},
+		})
+		return err
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	sess := &session{cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1)}
+	m.session = sess
+	go func() {
+		defer close(sess.done)
+		m.run(ctx, sess, p.Id, config, checkURL, s.AutoReconnect)
+	}()
+	return nil
+}
+
+// Disconnect опускает туннель и снимает kill switch.
+func (m *Manager) Disconnect() {
+	m.ops.Lock()
+	defer m.ops.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.session == nil && !m.ksActive {
+		return
+	}
+	m.log.Infof("disconnecting")
+	profileID := m.status.ProfileId
+	m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTING, ProfileId: profileID, KillSwitchActive: m.ksActive})
+	m.stopSessionLocked()
+	if err := m.setKillSwitchLocked(false); err != nil {
+		m.log.Errorf("disable kill switch: %v", err)
+	}
+	m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED, ProfileId: profileID})
+}
+
+// Wake сообщает о выходе из сна: туннель перезапускается без ожидания проверок.
+func (m *Manager) Wake() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.session != nil {
+		select {
+		case m.session.wake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (m *Manager) Status() *vpnv1.Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return proto.Clone(m.status).(*vpnv1.Status)
+}
+
+// Subscribe возвращает канал, в который сразу приходит текущий статус,
+// а затем каждое изменение. Медленный подписчик получает только последний статус.
+func (m *Manager) Subscribe() (<-chan *vpnv1.Status, func()) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ch := make(chan *vpnv1.Status, 1)
+	ch <- proto.Clone(m.status).(*vpnv1.Status)
+	m.subs[ch] = struct{}{}
+	return ch, func() {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if _, ok := m.subs[ch]; ok {
+			delete(m.subs, ch)
+			close(ch)
+		}
+	}
+}
+
+func (m *Manager) run(ctx context.Context, sess *session, profileID string, config []byte, checkURL string, autoReconnect bool) {
+	attempt := 0
+	for {
+		instance, err := m.engine.Start(config, configbuilder.ProxyTag)
+		if err == nil {
+			err = instance.HealthCheck(m.timings.CheckTimeout, checkURL)
+		}
+		woke := false
+		if err == nil {
+			attempt = 0
+			m.log.Infof("connected")
+			m.update(func(st *vpnv1.Status) {
+				st.State = vpnv1.State_STATE_CONNECTED
+				st.ConnectedSince = timestamppb.Now()
+				st.LastError = nil
+				st.ReconnectAttempt = 0
+			})
+			err, woke = m.watch(ctx, sess, instance, checkURL)
+		}
+		if instance != nil {
+			instance.Close()
+		}
+		if ctx.Err() != nil {
+			return
+		}
+
+		var lastErr *vpnv1.Error
+		if woke {
+			m.log.Infof("system resumed, restarting tunnel")
+		} else {
+			lastErr = &vpnv1.Error{Code: Classify(err), Message: err.Error()}
+			m.log.Errorf("connection failed: %v", err)
+			// Без автопереподключения (или при ошибке в конфиге) повторять нечего.
+			if !autoReconnect || errors.Is(err, engine.ErrConfig) {
+				m.fail(sess, profileID, lastErr)
+				return
+			}
+			attempt++
+		}
+		m.update(func(st *vpnv1.Status) {
+			st.State = vpnv1.State_STATE_RECONNECTING
+			st.ConnectedSince = nil
+			st.ReconnectAttempt = uint32(attempt)
+			if lastErr != nil {
+				st.LastError = lastErr
+			}
+		})
+		if attempt > 0 {
+			delay := backoff(attempt, m.timings.BackoffMin, m.timings.BackoffMax)
+			m.log.Infof("reconnect attempt %d in %s", attempt, delay)
+			select {
+			case <-ctx.Done():
+				return
+			case <-sess.wake:
+			case <-time.After(delay):
+			}
+		}
+	}
+}
+
+// watch проверяет туннель, пока он жив. Возвращает ошибку последней проверки
+// либо woke=true, если система вышла из сна.
+func (m *Manager) watch(ctx context.Context, sess *session, instance engine.Instance, checkURL string) (error, bool) {
+	ticker := time.NewTicker(m.timings.CheckInterval)
+	defer ticker.Stop()
+	failures := 0
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, false
+		case <-sess.wake:
+			return nil, true
+		case <-ticker.C:
+			err := instance.HealthCheck(m.timings.CheckTimeout, checkURL)
+			if err == nil {
+				failures = 0
+				continue
+			}
+			failures++
+			m.log.Warnf("health check failed (%d/%d): %v", failures, m.timings.FailThreshold, err)
+			if failures >= m.timings.FailThreshold {
+				return err, false
+			}
+		}
+	}
+}
+
+// fail завершает сессию с ошибкой: туннель не поднят, kill switch снят.
+func (m *Manager) fail(sess *session, profileID string, lastErr *vpnv1.Error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.session != sess {
+		return // сессию уже заменили или остановили
+	}
+	m.session = nil
+	if err := m.setKillSwitchLocked(false); err != nil {
+		m.log.Errorf("disable kill switch: %v", err)
+	}
+	m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED, ProfileId: profileID, LastError: lastErr})
+}
+
+// Shutdown вызывается при остановке демона.
+func (m *Manager) Shutdown() {
+	m.Disconnect()
+}
+
+func (m *Manager) stopSessionLocked() {
+	sess := m.session
+	if sess == nil {
+		return
+	}
+	m.session = nil
+	sess.cancel()
+	// run может ждать m.mu в update/fail, поэтому ждём завершения без блокировки.
+	m.mu.Unlock()
+	<-sess.done
+	m.mu.Lock()
+}
+
+func (m *Manager) setKillSwitchLocked(enabled bool) error {
+	if enabled == m.ksActive {
+		return nil
+	}
+	var err error
+	if enabled {
+		err = m.ks.Enable()
+		if err == nil {
+			m.log.Infof("kill switch enabled")
+		}
+	} else {
+		err = m.ks.Disable()
+		if err == nil {
+			m.log.Infof("kill switch disabled")
+		}
+	}
+	if err == nil {
+		m.ksActive = enabled
+	}
+	return err
+}
+
+func (m *Manager) update(f func(*vpnv1.Status)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := proto.Clone(m.status).(*vpnv1.Status)
+	f(st)
+	m.setLocked(st)
+}
+
+func (m *Manager) setLocked(st *vpnv1.Status) {
+	st.KillSwitchActive = m.ksActive
+	m.status = st
+	for ch := range m.subs {
+		select {
+		case <-ch: // выбрасываем устаревший статус
+		default:
+		}
+		ch <- proto.Clone(st).(*vpnv1.Status)
+	}
+}
+
+func backoff(attempt int, min, max time.Duration) time.Duration {
+	d := min
+	for i := 1; i < attempt && d < max; i++ {
+		d *= 2
+	}
+	if d > max {
+		d = max
+	}
+	return d
+}
+
+// Classify сопоставляет ошибку движка коду для GUI. Тексты ошибок sing-box
+// не стабильны, поэтому это эвристика: неизвестное — HEALTH_CHECK.
+func Classify(err error) vpnv1.ErrorCode {
+	if err == nil {
+		return vpnv1.ErrorCode_ERROR_CODE_UNSPECIFIED
+	}
+	switch {
+	case errors.Is(err, configbuilder.ErrInvalidProfile), errors.Is(err, engine.ErrConfig):
+		return vpnv1.ErrorCode_ERROR_CODE_INVALID_PROFILE
+	case errors.Is(err, engine.ErrStart):
+		return vpnv1.ErrorCode_ERROR_CODE_TUN
+	}
+	msg := strings.ToLower(err.Error())
+	contains := func(subs ...string) bool {
+		for _, s := range subs {
+			if strings.Contains(msg, s) {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case contains("no such host", "lookup ", "dns", "domain not resolved"):
+		return vpnv1.ErrorCode_ERROR_CODE_DNS_RESOLVE
+	case contains("tls", "handshake", "reality", "certificate", "authentication", "auth failed", "x509"):
+		return vpnv1.ErrorCode_ERROR_CODE_HANDSHAKE
+	case contains("connection refused", "network is unreachable", "no route to host", "i/o timeout", "timeout: no recent network activity"):
+		return vpnv1.ErrorCode_ERROR_CODE_SERVER_UNREACHABLE
+	default:
+		return vpnv1.ErrorCode_ERROR_CODE_HEALTH_CHECK
+	}
+}
