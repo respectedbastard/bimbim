@@ -12,6 +12,7 @@ extension L10nContext on BuildContext {
 extension VpnTexts on AppLocalizations {
   String phase(VpnPhase phase) => switch (phase) {
         VpnPhase.daemonUnavailable => phaseDaemonUnavailable,
+        VpnPhase.accessDenied => phaseAccessDenied,
         VpnPhase.disconnected => phaseDisconnected,
         VpnPhase.connecting => phaseConnecting,
         VpnPhase.connected => phaseConnected,
@@ -42,6 +43,7 @@ extension VpnTexts on AppLocalizations {
   String commandError(Object e) => switch (e) {
         NoServerException() => errorNoServer,
         BackendException(unavailable: true) => errorDaemonUnavailable,
+        BackendException(denied: true) => accessDeniedHint,
         BackendException(invalidProfile: true) => errorInvalidProfile,
         _ => errorCommand(e.toString()),
       };

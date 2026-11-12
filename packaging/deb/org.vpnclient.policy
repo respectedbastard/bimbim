@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>VPN Client</vendor>
+
+  <action id="org.vpnclient.control">
+    <description>Control the VPN connection</description>
+    <description xml:lang="ru">Управление VPN-подключением</description>
+    <message>Authentication is required to control the VPN connection</message>
+    <message xml:lang="ru">Для управления VPN-подключением требуется аутентификация</message>
+    <!-- Пользователь за этим компьютером управляет VPN без пароля;
+         SSH-сессии и неактивные сеансы — нет. -->
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

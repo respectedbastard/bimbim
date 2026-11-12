@@ -222,7 +222,7 @@ final externalIpProvider = FutureProvider<String?>((ref) async {
 final autoConnectProvider = Provider<void>((ref) {
   var done = false;
   ref.listen(vpnPhaseProvider, (_, state) async {
-    if (done || state.phase == VpnPhase.daemonUnavailable) return;
+    if (done || !state.isReachable) return;
     done = true;
     if (state.phase != VpnPhase.disconnected) return;
     final settings = await ref.read(settingsProvider.future);

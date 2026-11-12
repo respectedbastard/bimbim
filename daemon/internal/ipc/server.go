@@ -1,6 +1,7 @@
 // Package ipc отдаёт API демона по gRPC через Unix-сокет.
 //
-// Доступ ограничен правами на сокет: 0660, владелец root, группа из настроек.
+// Подключиться к сокету может любой локальный процесс, а право на каждый
+// вызов проверяет polkit (см. пакет auth).
 package ipc
 
 import (
@@ -9,9 +10,11 @@ import (
 	"fmt"
 	"net"
 	"os"
-	"os/user"
 	"path/filepath"
 	"strconv"
+	"sync"
+	"syscall"
+	"time"
 
 	C "github.com/sagernet/sing-box/constant"
 	"google.golang.org/grpc"
@@ -20,6 +23,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	vpnv1 "vpnclient/daemon/gen/vpn/v1"
+	"vpnclient/daemon/internal/auth"
 	"vpnclient/daemon/internal/logbuf"
 	"vpnclient/daemon/internal/manager"
 	"vpnclient/daemon/internal/version"
@@ -31,39 +35,95 @@ type Server struct {
 	log *logbuf.Buffer
 }
 
-func NewServer(m *manager.Manager, log *logbuf.Buffer) *grpc.Server {
-	g := grpc.NewServer()
+func NewServer(m *manager.Manager, log *logbuf.Buffer, checker auth.Checker, activity *Activity) *grpc.Server {
+	g := grpc.NewServer(
+		grpc.Creds(auth.PeerCredentials{}),
+		grpc.ChainUnaryInterceptor(activity.unary, auth.UnaryInterceptor(checker)),
+		grpc.ChainStreamInterceptor(activity.stream, auth.StreamInterceptor(checker)),
+	)
 	vpnv1.RegisterVpnDaemonServer(g, &Server{m: m, log: log})
 	return g
 }
 
-// Listen создаёт сокет с правами 0660 и указанной группой.
-func Listen(path, group string) (net.Listener, error) {
-	grp, err := user.LookupGroup(group)
-	if err != nil {
-		return nil, fmt.Errorf("lookup group %q: %w", group, err)
+// Activity считает вызовы, чтобы демон мог завершиться при простое.
+// Открытый поток WatchStatus (GUI запущен) — тоже активность.
+type Activity struct {
+	mu     sync.Mutex
+	active int
+	last   time.Time
+}
+
+func NewActivity() *Activity { return &Activity{last: time.Now()} }
+
+func (a *Activity) begin() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.active++
+}
+
+func (a *Activity) end() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.active--
+	a.last = time.Now()
+}
+
+// IdleFor возвращает, сколько нет ни одного вызова (0, если вызовы идут).
+func (a *Activity) IdleFor() time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.active > 0 {
+		return 0
 	}
-	gid, err := strconv.Atoi(grp.Gid)
-	if err != nil {
-		return nil, fmt.Errorf("bad gid %q", grp.Gid)
+	return time.Since(a.last)
+}
+
+func (a *Activity) unary(ctx context.Context, req any, _ *grpc.UnaryServerInfo, h grpc.UnaryHandler) (any, error) {
+	a.begin()
+	defer a.end()
+	return h(ctx, req)
+}
+
+func (a *Activity) stream(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInfo, h grpc.StreamHandler) error {
+	a.begin()
+	defer a.end()
+	return h(srv, ss)
+}
+
+// ActivationListener возвращает сокет, переданный systemd (socket activation),
+// или nil, если демон запущен не через vpnd.socket.
+func ActivationListener() (net.Listener, error) {
+	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) {
+		return nil, nil
 	}
+	n, err := strconv.Atoi(os.Getenv("LISTEN_FDS"))
+	if err != nil || n != 1 {
+		return nil, fmt.Errorf("expected exactly one socket from systemd, LISTEN_FDS=%q", os.Getenv("LISTEN_FDS"))
+	}
+	os.Unsetenv("LISTEN_PID")
+	os.Unsetenv("LISTEN_FDS")
+	os.Unsetenv("LISTEN_FDNAMES")
+	const firstFD = 3
+	// Дескриптор не должен утечь в дочерние процессы (nft).
+	syscall.CloseOnExec(firstFD)
+	f := os.NewFile(firstFD, "vpnd.sock")
+	defer f.Close()
+	return net.FileListener(f)
+}
+
+// Listen создаёт сокет сам — для запуска без systemd (разработка).
+func Listen(path string) (net.Listener, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	// Сокет создаётся сразу с закрытыми правами, чтобы не было окна,
-	// когда к нему может подключиться кто угодно.
-	l, err := listenWithUmask(path, 0o177)
+	l, err := net.Listen("unix", path)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Chown(path, 0, gid); err != nil {
-		l.Close()
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o660); err != nil {
+	if err := os.Chmod(path, 0o666); err != nil {
 		l.Close()
 		return nil, err
 	}

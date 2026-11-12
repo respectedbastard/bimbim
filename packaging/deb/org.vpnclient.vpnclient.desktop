@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=VPN Client
+Name[ru]=VPN-клиент
+Comment=Connect to VLESS and Hysteria2 servers
+Comment[ru]=Подключение к серверам VLESS и Hysteria2
+Exec=vpnclient
+Icon=vpnclient
+Terminal=false
+Categories=Network;
+Keywords=vpn;vless;hysteria;proxy;
+StartupWMClass=org.vpnclient.vpnclient

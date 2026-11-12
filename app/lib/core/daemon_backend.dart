@@ -34,14 +34,16 @@ class DaemonBackend implements VpnBackend {
   @override
   Stream<VpnState> watchState() async* {
     while (true) {
+      var state = VpnState.unavailable;
       try {
         await for (final status in _client.watchStatus(pb.WatchStatusRequest())) {
           yield VpnState.fromProto(status);
         }
-      } on GrpcError {
+      } on GrpcError catch (e) {
         // Демон перезапускается или недоступен — ниже повторим подключение.
+        if (e.code == StatusCode.permissionDenied) state = VpnState.denied;
       }
-      yield VpnState.unavailable;
+      yield state;
       await Future<void>.delayed(_retryDelay);
     }
   }
@@ -85,6 +87,7 @@ class DaemonBackend implements VpnBackend {
         e.message ?? e.codeName,
         invalidProfile: e.code == StatusCode.invalidArgument,
         unavailable: e.code == StatusCode.unavailable || e.code == StatusCode.deadlineExceeded,
+        denied: e.code == StatusCode.permissionDenied,
       );
     }
   }

@@ -80,7 +80,17 @@ void main() {
   testWidgets('без связи со службой кнопка недоступна', (tester) async {
     backend.current = VpnState.unavailable;
     await pumpApp(tester);
-    expect(find.textContaining('Служба vpnd не запущена'), findsOneWidget);
+    expect(find.textContaining('Не удаётся связаться со службой'), findsOneWidget);
+    await tester.tap(find.byTooltip('Подключить'));
+    await tester.pump();
+    expect(backend.connects, isEmpty);
+  });
+
+  testWidgets('отказ polkit показывает отдельную подсказку', (tester) async {
+    backend.current = VpnState.denied;
+    await pumpApp(tester);
+    expect(find.text('Нет доступа к службе'), findsOneWidget);
+    expect(find.textContaining('только из активного сеанса'), findsOneWidget);
     await tester.tap(find.byTooltip('Подключить'));
     await tester.pump();
     expect(backend.connects, isEmpty);

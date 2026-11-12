@@ -14,6 +14,18 @@ Open-source VPN-клиент для Linux с поддержкой VLESS и Hyste
 - Автоподключение, автопереподключение, работа после сна.
 - GUI запускается без root.
 
+## Сборка и установка
+
+Нужны Go, Flutter, protoc с плагинами `protoc-gen-go`, `protoc-gen-go-grpc` и `protoc-gen-dart`.
+
+```bash
+packaging/deb/build.sh
+sudo apt install ./packaging/deb/out/vpnclient_0.1.0_amd64.deb
+```
+
+После установки приложение «VPN-клиент» появляется в меню. Служба `vpnd`
+запускается автоматически при первом обращении приложения.
+
 ## Структура
 
 - [`proto/`](proto/) — gRPC-контракт между GUI и демоном.

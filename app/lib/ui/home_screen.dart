@@ -29,8 +29,12 @@ class HomeScreen extends ConsumerWidget {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (state.phase == VpnPhase.daemonUnavailable) ...[
-                _Banner(icon: Icons.link_off, color: theme.colorScheme.error, text: l10n.daemonUnavailableHint),
+              if (!state.isReachable) ...[
+                _Banner(
+                  icon: state.phase == VpnPhase.accessDenied ? Icons.lock_outline : Icons.link_off,
+                  color: theme.colorScheme.error,
+                  text: state.phase == VpnPhase.accessDenied ? l10n.accessDeniedHint : l10n.daemonUnavailableHint,
+                ),
                 const SizedBox(height: 24),
               ],
               _PowerButton(state: state, enabled: server != null),
@@ -136,7 +140,7 @@ class _PowerButtonState extends ConsumerState<_PowerButton> {
       _ => scheme.outline,
     };
     final canPress = !_busy &&
-        phase != VpnPhase.daemonUnavailable &&
+        widget.state.isReachable &&
         phase != VpnPhase.disconnecting &&
         (active || widget.enabled);
     final label = active ? context.l10n.actionDisconnect : context.l10n.actionConnect;

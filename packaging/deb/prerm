@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "remove" ] && [ -d /run/systemd/system ]; then
+    # Остановка демона опускает туннель и снимает kill switch:
+    # после удаления пакета сеть работает как обычно.
+    systemctl stop vpnd.socket vpnd.service || true
+    systemctl disable vpnd.socket || true
+fi
+
+exit 0

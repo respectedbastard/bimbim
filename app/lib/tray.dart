@@ -83,7 +83,7 @@ class TrayController {
     _status.label = _l10n.trayStatus(text);
     _toggle
       ..label = phase.isActive ? _l10n.actionDisconnect : _l10n.actionConnect
-      ..isEnabled = phase != VpnPhase.daemonUnavailable && phase != VpnPhase.disconnecting;
+      ..isEnabled = state.isReachable && phase != VpnPhase.disconnecting;
   }
 
   Future<void> _onToggle() async {

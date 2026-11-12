@@ -21,7 +21,9 @@
   "homeKillSwitchActive": "Kill switch включён: трафик мимо VPN блокируется",
   "homeReconnectAttempt": "Попытка {n}",
   "@homeReconnectAttempt": {"placeholders": {"n": {"type": "int"}}},
-  "daemonUnavailableHint": "Служба vpnd не запущена или у вас нет доступа к ней. Проверьте её состояние командой «systemctl status vpnd». Если пакет только что установлен, выйдите из системы и войдите снова: так применится членство в группе vpnclient.",
+  "phaseAccessDenied": "Нет доступа к службе",
+  "daemonUnavailableHint": "Не удаётся связаться со службой vpnd. Убедитесь, что пакет установлен и сокет службы включён: «systemctl status vpnd.socket».",
+  "accessDeniedHint": "Служба vpnd отказала в доступе. Управлять VPN можно только из активного сеанса на этом компьютере, а не через SSH или из неактивного сеанса.",
   "unknownValue": "—",
 
   "errorInvalidProfile": "Некорректная конфигурация сервера",

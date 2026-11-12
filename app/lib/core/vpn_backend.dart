@@ -1,8 +1,12 @@
 import '../gen/vpn/v1/daemon.pb.dart' as pb;
 
 enum VpnPhase {
-  /// Нет связи со службой (не запущена или нет прав на сокет).
+  /// Нет связи со службой.
   daemonUnavailable,
+
+  /// Служба отказала в доступе (polkit): например, приложение запущено
+  /// не из активного локального сеанса.
+  accessDenied,
   disconnected,
   connecting,
   connected,
@@ -35,6 +39,10 @@ class VpnState {
   });
 
   static const unavailable = VpnState(phase: VpnPhase.daemonUnavailable);
+  static const denied = VpnState(phase: VpnPhase.accessDenied);
+
+  /// Демон доступен и принимает команды.
+  bool get isReachable => phase != VpnPhase.daemonUnavailable && phase != VpnPhase.accessDenied;
 
   final VpnPhase phase;
   final String profileId;
@@ -79,11 +87,12 @@ class LogLine {
 
 /// Ошибка команды: демон недоступен или отверг запрос.
 class BackendException implements Exception {
-  const BackendException(this.message, {this.invalidProfile = false, this.unavailable = false});
+  const BackendException(this.message, {this.invalidProfile = false, this.unavailable = false, this.denied = false});
 
   final String message;
   final bool invalidProfile;
   final bool unavailable;
+  final bool denied;
 
   @override
   String toString() => message;

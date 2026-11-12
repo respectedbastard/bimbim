@@ -1,0 +1,13 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    systemctl enable vpnd.socket
+    # При обновлении перезапускаем демон, если он работал, чтобы
+    # использовался новый бинарник. Активное подключение при этом разорвётся.
+    systemctl try-restart vpnd.service || true
+    systemctl start vpnd.socket
+fi
+
+exit 0
