@@ -36,6 +36,7 @@ class _SettingsList extends ConsumerWidget {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     void change(AppSettings Function(AppSettings) f) => ref.read(settingsProvider.notifier).change(f);
+    final killSwitchSupported = ref.watch(killSwitchSupportedProvider);
     final active = ref.watch(vpnPhaseProvider.select((s) => s.phase.isActive));
 
     return ListView(
@@ -84,9 +85,9 @@ class _SettingsList extends ConsumerWidget {
         _Header(l10n.sectionConnection),
         SwitchListTile(
           title: Text(l10n.killSwitch),
-          subtitle: Text(l10n.killSwitchHint),
-          value: settings.killSwitch,
-          onChanged: (v) => change((s) => s.copyWith(killSwitch: v)),
+          subtitle: Text(killSwitchSupported ? l10n.killSwitchHint : l10n.killSwitchUnavailable),
+          value: killSwitchSupported && settings.killSwitch,
+          onChanged: killSwitchSupported ? (v) => change((s) => s.copyWith(killSwitch: v)) : null,
         ),
         SwitchListTile(
           title: Text(l10n.autoReconnect),

@@ -128,22 +128,27 @@ func (m *Manager) Connect(p *vpnv1.Profile, s *vpnv1.ConnectionSettings) error {
 }
 
 // Disconnect опускает туннель и снимает kill switch.
-func (m *Manager) Disconnect() {
+func (m *Manager) Disconnect() error {
 	m.ops.Lock()
 	defer m.ops.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.session == nil && !m.ksActive {
-		return
+		return nil
 	}
 	m.log.Infof("disconnecting")
 	profileID := m.status.ProfileId
 	m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTING, ProfileId: profileID, KillSwitchActive: m.ksActive})
 	m.stopSessionLocked()
-	if err := m.setKillSwitchLocked(false); err != nil {
+
+	err := m.setKillSwitchLocked(false)
+	st := &vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED, ProfileId: profileID, KillSwitchActive: m.ksActive}
+	if err != nil {
 		m.log.Errorf("disable kill switch: %v", err)
+		st.LastError = &vpnv1.Error{Code: vpnv1.ErrorCode_ERROR_CODE_INTERNAL, Message: "disable kill switch: " + err.Error()}
 	}
-	m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED, ProfileId: profileID})
+	m.setLocked(st)
+	return err
 }
 
 // Wake сообщает о выходе из сна: туннель перезапускается без ожидания проверок.

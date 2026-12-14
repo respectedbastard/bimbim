@@ -11,6 +11,11 @@ ExecStart=/usr/lib/vpnclient/vpnd -idle-exit 5m
 Restart=on-failure
 RestartSec=2
 
+# sing-box создаёт cache.db в рабочем каталоге при включённом выводе логов.
+RuntimeDirectory=vpnd-cache
+RuntimeDirectoryMode=0700
+WorkingDirectory=/run/vpnd-cache
+
 # TUN, маршруты и nftables.
 CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes

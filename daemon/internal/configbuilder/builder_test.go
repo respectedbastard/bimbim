@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -144,6 +145,9 @@ func TestBuildFullModeIgnoresBypassList(t *testing.T) {
 	}
 	if strings.Contains(string(data), "example.ru") {
 		t.Errorf("full mode must not contain bypass domains: %s", data)
+	}
+	if got := strings.Contains(string(data), `"default_mark":`); got != (runtime.GOOS == "linux") {
+		t.Errorf("default_mark present = %t on %s", got, runtime.GOOS)
 	}
 }
 

@@ -16,7 +16,8 @@ import '../import/importer.dart';
 final backendProvider = Provider<VpnBackend>((ref) => throw UnimplementedError());
 final serverRepositoryProvider = Provider<ServerRepository>((ref) => throw UnimplementedError());
 final settingsRepositoryProvider = Provider<SettingsRepository>((ref) => throw UnimplementedError());
-final autostartProvider = Provider<Autostart>((ref) => Autostart());
+final autostartProvider = Provider<AppAutostart>((ref) => Autostart());
+final killSwitchSupportedProvider = Provider<bool>((ref) => true);
 final httpClientProvider = Provider<http.Client>((ref) {
   final client = http.Client();
   ref.onDispose(client.close);
@@ -183,15 +184,44 @@ class ConnectionController {
   ConnectionController(this._ref);
 
   final Ref _ref;
+  final _pendingConnections = <Future<void>>{};
+  bool _exiting = false;
 
   Future<void> connect() async {
+    if (_exiting) return;
+    final operation = _connect();
+    _pendingConnections.add(operation);
+    try {
+      await operation;
+    } finally {
+      _pendingConnections.remove(operation);
+    }
+  }
+
+  Future<void> _connect() async {
     final server = _ref.read(selectedServerProvider);
     if (server == null) throw const NoServerException();
     final settings = await _ref.read(settingsProvider.future);
-    await _ref.read(backendProvider).connect(server.profile, settings.toConnectionSettings());
+    if (_exiting) return;
+    final killSwitchSupported = _ref.read(killSwitchSupportedProvider);
+    await _ref.read(backendProvider).connect(
+          server.profile,
+          settings.toConnectionSettings(killSwitchSupported: killSwitchSupported),
+        );
   }
 
   Future<void> disconnect() => _ref.read(backendProvider).disconnect();
+
+  Future<void> disconnectForExit() async {
+    _exiting = true;
+    // Finish any Connect RPC already in flight before sending Disconnect.
+    await Future.wait(_pendingConnections.map(
+      (operation) => operation.then<void>((_) {}, onError: (Object _) {}),
+    ));
+    await disconnect();
+  }
+
+  void cancelExit() => _exiting = false;
 
   Future<void> toggle() {
     final phase = _ref.read(vpnPhaseProvider).phase;

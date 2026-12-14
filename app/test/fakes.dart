@@ -17,6 +17,7 @@ class FakeBackend implements VpnBackend {
   final connects = <(pb.Profile, pb.ConnectionSettings)>[];
   int disconnects = 0;
   Object? connectError;
+  Future<void>? connectDelay;
 
   void emit(VpnState s) {
     current = s;
@@ -47,6 +48,7 @@ class FakeBackend implements VpnBackend {
   Future<void> connect(pb.Profile profile, pb.ConnectionSettings settings) async {
     if (connectError != null) throw connectError!;
     connects.add((profile, settings));
+    if (connectDelay case final delay?) await delay;
     emit(VpnState(phase: VpnPhase.connected, profileId: profile.id, connectedSince: DateTime.now()));
   }
 

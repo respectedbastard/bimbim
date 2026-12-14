@@ -26,6 +26,10 @@
   "accessDeniedHint": "Служба vpnd отказала в доступе. Управлять VPN можно только из активного сеанса на этом компьютере, а не через SSH или из неактивного сеанса.",
   "unknownValue": "—",
 
+  "windowsDaemonUnavailableHint": "Не удаётся связаться с VPN Client. Проверьте, что служба VpnClient установлена и запущена.",
+  "windowsAccessDeniedHint": "Служба VpnClient разрешает управление из активного локального сеанса Windows.",
+  "killSwitchUnavailable": "Пока недоступен в Windows. При обрыве VPN трафик может идти напрямую.",
+
   "errorInvalidProfile": "Некорректная конфигурация сервера",
   "errorDnsResolve": "Не удалось определить адрес сервера",
   "errorServerUnreachable": "Сервер недоступен",
@@ -153,5 +157,12 @@
   "trayStatus": "Статус: {status}",
   "@trayStatus": {"placeholders": {"status": {"type": "String"}}},
   "trayOpen": "Открыть",
-  "trayQuit": "Выход"
+  "trayQuit": "Выход",
+  "quitTitle": "Выйти из VPN-клиента?",
+  "quitWarning": "При выходе активное VPN-подключение будет отключено.",
+  "quitDisconnecting": "Отключаем VPN…",
+  "quitDisconnectFailed": "Не удалось подтвердить, что VPN отключён. Туннель или блокировка трафика могут остаться активными.",
+  "quitConfirm": "Отключить и выйти",
+  "quitRetry": "Повторить",
+  "quitAnyway": "Выйти без отключения"
 }

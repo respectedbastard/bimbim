@@ -66,9 +66,10 @@ func (i *fakeInstance) Close() error {
 }
 
 type fakeKS struct {
-	mu      sync.Mutex
-	enabled bool
-	err     error
+	mu         sync.Mutex
+	enabled    bool
+	err        error
+	disableErr error
 }
 
 func (k *fakeKS) Enable() error {
@@ -84,6 +85,9 @@ func (k *fakeKS) Enable() error {
 func (k *fakeKS) Disable() error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
+	if k.disableErr != nil {
+		return k.disableErr
+	}
 	k.enabled = false
 	return nil
 }
@@ -153,6 +157,33 @@ func TestConnectDisconnect(t *testing.T) {
 	}
 	if e.started != e.closed {
 		t.Errorf("instances leaked: started %d, closed %d", e.started, e.closed)
+	}
+}
+
+func TestDisconnectReportsKillSwitchFailureAndAllowsRetry(t *testing.T) {
+	disableErr := errors.New("nft failed")
+	ks := &fakeKS{disableErr: disableErr}
+	m := newTestManager(&fakeEngine{}, ks)
+	if err := m.Connect(profile, &vpnv1.ConnectionSettings{KillSwitch: true}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := m.Disconnect(); !errors.Is(err, disableErr) {
+		t.Fatalf("Disconnect() = %v, want %v", err, disableErr)
+	}
+	st := m.Status()
+	if st.State != vpnv1.State_STATE_DISCONNECTED || !st.KillSwitchActive || st.LastError == nil {
+		t.Fatalf("unexpected status after failed cleanup: %v", st)
+	}
+
+	ks.mu.Lock()
+	ks.disableErr = nil
+	ks.mu.Unlock()
+	if err := m.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	if st := m.Status(); st.KillSwitchActive || st.LastError != nil {
+		t.Fatalf("unexpected status after retry: %v", st)
 	}
 }
 

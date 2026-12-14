@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -33,7 +34,9 @@ class HomeScreen extends ConsumerWidget {
                 _Banner(
                   icon: state.phase == VpnPhase.accessDenied ? Icons.lock_outline : Icons.link_off,
                   color: theme.colorScheme.error,
-                  text: state.phase == VpnPhase.accessDenied ? l10n.accessDeniedHint : l10n.daemonUnavailableHint,
+                  text: state.phase == VpnPhase.accessDenied
+                      ? (Platform.isWindows ? l10n.windowsAccessDeniedHint : l10n.accessDeniedHint)
+                      : (Platform.isWindows ? l10n.windowsDaemonUnavailableHint : l10n.daemonUnavailableHint),
                 ),
                 const SizedBox(height: 24),
               ],

@@ -2,33 +2,38 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:grpc/grpc.dart';
+import 'package:grpc/service_api.dart' as grpc;
 
 import '../gen/vpn/v1/daemon.pbgrpc.dart' as pb;
 import 'vpn_backend.dart';
+import 'windows_pipe.dart';
 
-/// [VpnBackend] поверх gRPC к демону vpnd через Unix-сокет.
+/// [VpnBackend] поверх gRPC к локальной службе vpnd.
 class DaemonBackend implements VpnBackend {
   DaemonBackend({this.socketPath = defaultSocket})
-      : _channel = ClientChannel(
-          InternetAddress(socketPath, type: InternetAddressType.unix),
-          port: 0,
-          options: const ChannelOptions(
-            credentials: ChannelCredentials.insecure(),
-            connectTimeout: Duration(seconds: 3),
-            backoffStrategy: _backoff,
-          ),
-        ) {
+      : _channel = Platform.isWindows
+            ? ClientTransportConnectorChannel(WindowsPipeConnector(), options: _options)
+            : ClientChannel(
+                InternetAddress(socketPath, type: InternetAddressType.unix),
+                port: 0,
+                options: _options,
+              ) {
     _client = pb.VpnDaemonClient(_channel);
   }
 
   static const defaultSocket = '/run/vpnd/vpnd.sock';
   static const _retryDelay = Duration(seconds: 2);
   static const _callTimeout = Duration(seconds: 10);
+  static const _options = ChannelOptions(
+    credentials: ChannelCredentials.insecure(),
+    connectTimeout: Duration(seconds: 3),
+    backoffStrategy: _backoff,
+  );
 
   static Duration _backoff(Duration? last) => _retryDelay;
 
   final String socketPath;
-  final ClientChannel _channel;
+  final grpc.ClientChannel _channel;
   late final pb.VpnDaemonClient _client;
 
   @override
@@ -93,5 +98,5 @@ class DaemonBackend implements VpnBackend {
   }
 
   @override
-  Future<void> close() => _channel.shutdown();
+  Future<void> close() => _channel.terminate();
 }

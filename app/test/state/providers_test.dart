@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -23,9 +24,17 @@ void main() {
   });
   tearDown(() => dir.delete(recursive: true));
 
-  ProviderContainer make({MemorySecretStore? secrets, http.Client? client, FakeAutostart? autostart}) {
+  ProviderContainer make({
+    MemorySecretStore? secrets,
+    http.Client? client,
+    FakeAutostart? autostart,
+    bool killSwitchSupported = true,
+  }) {
     final c = ProviderContainer(
-      overrides: testOverrides(backend: backend, dir: dir, secrets: secrets, client: client, autostart: autostart),
+      overrides: [
+        ...testOverrides(backend: backend, dir: dir, secrets: secrets, client: client, autostart: autostart),
+        killSwitchSupportedProvider.overrideWithValue(killSwitchSupported),
+      ],
     );
     addTearDown(c.dispose);
     return c;
@@ -55,6 +64,15 @@ void main() {
     expect(settings.killSwitch, isTrue);
   });
 
+  test('на платформе без kill switch профиль подключается с выключенной блокировкой', () async {
+    final c = make(killSwitchSupported: false);
+    await c.read(serversProvider.notifier).importText('hy2://pw@a.com:443#a');
+    await c.read(connectionControllerProvider).connect();
+
+    expect((await c.read(settingsProvider.future)).killSwitch, isTrue);
+    expect(backend.connects.single.$2.killSwitch, isFalse);
+  });
+
   test('при включённом VPN выбор другого сервера переподключает', () async {
     final c = make();
     await c.read(serversProvider.notifier).importText('hy2://pw@a.com:443#a\nhy2://pw@b.com:443#b');
@@ -65,6 +83,28 @@ void main() {
 
     await c.read(connectionControllerProvider).select('id1');
     expect(backend.connects.map((e) => e.$1.name), ['a', 'b']);
+  });
+
+  test('выход дожидается начатого подключения и блокирует повторное', () async {
+    final c = make();
+    final pending = Completer<void>();
+    backend.connectDelay = pending.future;
+    await c.read(serversProvider.notifier).importText('hy2://pw@a.com:443#a');
+    final controller = c.read(connectionControllerProvider);
+    final connecting = controller.connect();
+    await pumpEventQueue();
+    expect(backend.connects, hasLength(1));
+
+    final exiting = controller.disconnectForExit();
+    await controller.connect();
+    expect(backend.connects, hasLength(1));
+    expect(backend.disconnects, 0);
+
+    pending.complete();
+    await connecting;
+    await exiting;
+    expect(backend.disconnects, 1);
+    expect(backend.current.phase, VpnPhase.disconnected);
   });
 
   test('без серверов подключиться нельзя', () async {

@@ -2,8 +2,12 @@ import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
+abstract interface class AppAutostart {
+  Future<void> set(bool enabled);
+}
+
 /// Автозапуск при входе в систему через ~/.config/autostart (XDG).
-class Autostart {
+class Autostart implements AppAutostart {
   Autostart({String? home, String? executable})
       : _home = home ?? Platform.environment['HOME'] ?? '',
         _executable = executable ?? Platform.resolvedExecutable;
@@ -20,6 +24,7 @@ class Autostart {
     return File('$base/autostart/$fileName');
   }
 
+  @override
   Future<void> set(bool enabled) async {
     if (!enabled) {
       if (await file.exists()) await file.delete();

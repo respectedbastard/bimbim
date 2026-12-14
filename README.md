@@ -26,12 +26,17 @@ sudo apt install ./packaging/deb/out/vpnclient_0.1.0_amd64.deb
 После установки приложение «VPN-клиент» появляется в меню. Служба `vpnd`
 запускается автоматически при первом обращении приложения.
 
+### Windows x64
+
+Для Windows 11 доступна предварительная реализация с отдельной системной службой. Команды сборки, установки и ручной проверки описаны в [инструкции для Windows](packaging/windows/README.md). Kill switch пока доступен только на Linux.
+
 ## Структура
 
 - [`proto/`](proto/) — gRPC-контракт между GUI и демоном.
 - [`daemon/`](daemon/) — привилегированный демон `vpnd` (Go, sing-box).
 - [`app/`](app/) — Flutter-приложение.
 - [`packaging/deb/`](packaging/deb/) — сборка `.deb`.
+- [`packaging/windows/`](packaging/windows/) — сборка и установщик для Windows x64.
 - [`docs/architecture.md`](docs/architecture.md) — архитектура и принятые решения.
 
 ## Лицензия

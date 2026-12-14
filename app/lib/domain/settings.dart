@@ -32,13 +32,13 @@ class AppSettings {
   final String externalIpUrl;
   final String? selectedServerId;
 
-  pb.ConnectionSettings toConnectionSettings() => pb.ConnectionSettings(
+  pb.ConnectionSettings toConnectionSettings({bool killSwitchSupported = true}) => pb.ConnectionSettings(
         routingMode: routingMode == RoutingMode.bypass
             ? pb.RoutingMode.ROUTING_MODE_BYPASS_LIST
             : pb.RoutingMode.ROUTING_MODE_FULL,
         bypassDomains: routingMode == RoutingMode.bypass ? bypassDomains : const <String>[],
         dnsServer: dnsServer,
-        killSwitch: killSwitch,
+        killSwitch: killSwitchSupported && killSwitch,
         autoReconnect: autoReconnect,
         ipv6: ipv6,
       );

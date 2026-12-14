@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/widgets.dart';
 
 import '../core/vpn_backend.dart';
@@ -43,7 +45,7 @@ extension VpnTexts on AppLocalizations {
   String commandError(Object e) => switch (e) {
         NoServerException() => errorNoServer,
         BackendException(unavailable: true) => errorDaemonUnavailable,
-        BackendException(denied: true) => accessDeniedHint,
+        BackendException(denied: true) => Platform.isWindows ? windowsAccessDeniedHint : accessDeniedHint,
         BackendException(invalidProfile: true) => errorInvalidProfile,
         _ => errorCommand(e.toString()),
       };

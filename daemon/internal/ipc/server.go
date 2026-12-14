@@ -1,19 +1,10 @@
-// Package ipc отдаёт API демона по gRPC через Unix-сокет.
-//
-// Подключиться к сокету может любой локальный процесс, а право на каждый
-// вызов проверяет polkit (см. пакет auth).
+// Package ipc serves the shared VPN control API.
 package ipc
 
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net"
-	"os"
-	"path/filepath"
-	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	C "github.com/sagernet/sing-box/constant"
@@ -23,7 +14,6 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	vpnv1 "vpnclient/daemon/gen/vpn/v1"
-	"vpnclient/daemon/internal/auth"
 	"vpnclient/daemon/internal/logbuf"
 	"vpnclient/daemon/internal/manager"
 	"vpnclient/daemon/internal/version"
@@ -35,12 +25,9 @@ type Server struct {
 	log *logbuf.Buffer
 }
 
-func NewServer(m *manager.Manager, log *logbuf.Buffer, checker auth.Checker, activity *Activity) *grpc.Server {
-	g := grpc.NewServer(
-		grpc.Creds(auth.PeerCredentials{}),
-		grpc.ChainUnaryInterceptor(activity.unary, auth.UnaryInterceptor(checker)),
-		grpc.ChainStreamInterceptor(activity.stream, auth.StreamInterceptor(checker)),
-	)
+// NewRPCServer registers the shared API with platform-specific access controls.
+func NewRPCServer(m *manager.Manager, log *logbuf.Buffer, options ...grpc.ServerOption) *grpc.Server {
+	g := grpc.NewServer(options...)
 	vpnv1.RegisterVpnDaemonServer(g, &Server{m: m, log: log})
 	return g
 }
@@ -90,46 +77,6 @@ func (a *Activity) stream(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInf
 	return h(srv, ss)
 }
 
-// ActivationListener возвращает сокет, переданный systemd (socket activation),
-// или nil, если демон запущен не через vpnd.socket.
-func ActivationListener() (net.Listener, error) {
-	if os.Getenv("LISTEN_PID") != strconv.Itoa(os.Getpid()) {
-		return nil, nil
-	}
-	n, err := strconv.Atoi(os.Getenv("LISTEN_FDS"))
-	if err != nil || n != 1 {
-		return nil, fmt.Errorf("expected exactly one socket from systemd, LISTEN_FDS=%q", os.Getenv("LISTEN_FDS"))
-	}
-	os.Unsetenv("LISTEN_PID")
-	os.Unsetenv("LISTEN_FDS")
-	os.Unsetenv("LISTEN_FDNAMES")
-	const firstFD = 3
-	// Дескриптор не должен утечь в дочерние процессы (nft).
-	syscall.CloseOnExec(firstFD)
-	f := os.NewFile(firstFD, "vpnd.sock")
-	defer f.Close()
-	return net.FileListener(f)
-}
-
-// Listen создаёт сокет сам — для запуска без systemd (разработка).
-func Listen(path string) (net.Listener, error) {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return nil, err
-	}
-	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return nil, err
-	}
-	l, err := net.Listen("unix", path)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(path, 0o666); err != nil {
-		l.Close()
-		return nil, err
-	}
-	return l, nil
-}
-
 func (s *Server) Connect(_ context.Context, req *vpnv1.ConnectRequest) (*vpnv1.ConnectResponse, error) {
 	if err := s.m.Connect(req.Profile, req.Settings); err != nil {
 		if errors.Is(err, manager.ErrInvalidProfile) {
@@ -141,7 +88,9 @@ func (s *Server) Connect(_ context.Context, req *vpnv1.ConnectRequest) (*vpnv1.C
 }
 
 func (s *Server) Disconnect(context.Context, *vpnv1.DisconnectRequest) (*vpnv1.DisconnectResponse, error) {
-	s.m.Disconnect()
+	if err := s.m.Disconnect(); err != nil {
+		return nil, status.Errorf(codes.Internal, "disconnect: %v", err)
+	}
 	return &vpnv1.DisconnectResponse{}, nil
 }
 

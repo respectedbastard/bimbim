@@ -9,10 +9,12 @@ import 'package:window_manager/window_manager.dart';
 import 'core/daemon_backend.dart';
 import 'core/storage.dart';
 import 'core/system.dart';
+import 'core/windows_autostart.dart';
 import 'l10n/app_localizations.dart';
 import 'state/providers.dart';
 import 'tray.dart';
 import 'ui/app.dart';
+import 'ui/exit_dialog.dart';
 
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -22,25 +24,51 @@ Future<void> main(List<String> args) async {
   final backend = DaemonBackend();
   final container = ProviderContainer(overrides: [
     backendProvider.overrideWithValue(backend),
+    if (Platform.isWindows) autostartProvider.overrideWithValue(WindowsAutostart()),
+    killSwitchSupportedProvider.overrideWithValue(!Platform.isWindows),
     serverRepositoryProvider.overrideWithValue(const ServerRepository(KeyringSecretStore())),
     settingsRepositoryProvider.overrideWithValue(SettingsRepository(File('${dataDir.path}/settings.json'))),
   ]);
 
   final window = WindowManager.instance.getCurrent();
+  final navigatorKey = GlobalKey<NavigatorState>();
   TrayController? tray;
+  var quitting = false;
 
   Future<void> quit() async {
-    // Выход из приложения выключает VPN: иначе туннель остался бы без интерфейса управления.
-    if (container.read(vpnPhaseProvider).phase.isActive) {
-      try {
-        await container.read(connectionControllerProvider).disconnect().timeout(const Duration(seconds: 5));
-      } on Object {
-        // Выходим в любом случае; демон продолжит работу.
-      }
+    if (quitting) return;
+    quitting = true;
+    window
+      ?..show()
+      ..focus();
+
+    if (navigatorKey.currentContext == null) {
+      await WidgetsBinding.instance.endOfFrame;
     }
-    tray?.dispose();
-    await backend.close();
-    exit(0);
+    final context = navigatorKey.currentContext;
+    if (context == null || !context.mounted) {
+      quitting = false;
+      return;
+    }
+    final connection = container.read(connectionControllerProvider);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => ExitDialog(disconnect: connection.disconnectForExit),
+    );
+    if (confirmed != true) {
+      connection.cancelExit();
+      quitting = false;
+      return;
+    }
+
+    try {
+      tray?.dispose();
+      container.dispose();
+      await backend.close().timeout(const Duration(seconds: 2));
+    } finally {
+      exit(0);
+    }
   }
 
   tray = TrayController.create(container: container, window: window, l10n: l10n, onQuit: quit);
@@ -52,9 +80,10 @@ Future<void> main(List<String> args) async {
       ..setSize(const Size(920, 660).toNative(), false);
     window.addListener((event) {
       if (event is WindowCloseRequestedEvent) {
+        event.request.cancel();
+        if (quitting) return;
         if (tray != null) {
           // Закрытие окна сворачивает приложение в трей.
-          event.request.cancel();
           window.hide();
         } else {
           unawaited(quit());
@@ -70,5 +99,5 @@ Future<void> main(List<String> args) async {
     }
   }
 
-  runApp(UncontrolledProviderScope(container: container, child: const VpnApp()));
+  runApp(UncontrolledProviderScope(container: container, child: VpnApp(navigatorKey: navigatorKey)));
 }

@@ -9,7 +9,9 @@ import 'settings_screen.dart';
 import 'texts.dart';
 
 class VpnApp extends StatelessWidget {
-  const VpnApp({super.key});
+  const VpnApp({super.key, this.navigatorKey});
+
+  final GlobalKey<NavigatorState>? navigatorKey;
 
   @override
   Widget build(BuildContext context) {
@@ -18,6 +20,7 @@ class VpnApp extends StatelessWidget {
           useMaterial3: true,
         );
     return MaterialApp(
+      navigatorKey: navigatorKey,
       onGenerateTitle: (context) => context.l10n.appTitle,
       debugShowCheckedModeBanner: false,
       theme: theme(Brightness.light),

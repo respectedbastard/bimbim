@@ -1,0 +1,75 @@
+name: Windows x64
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: daemon/go.mod
+          cache-dependency-path: daemon/go.sum
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.9'
+          channel: stable
+          cache: true
+      - name: Install protoc
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:RUNNER_TEMP 'protoc.zip'
+          $install = Join-Path $env:RUNNER_TEMP 'protoc'
+          $url = 'https://github.com/protocolbuffers/protobuf/releases/download/v29.3/protoc-29.3-win64.zip'
+          Invoke-WebRequest -Uri $url -OutFile $archive
+          $sha256 = '57EA59E9F551AD8D71FFAA9B5CFBE0CA1F4E720972A1DB7EC2D12AB44BFF9383'
+          if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ne $sha256) {
+            throw 'The downloaded protoc archive has an unexpected checksum.'
+          }
+          Expand-Archive -Path $archive -DestinationPath $install
+          (Join-Path $install 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Install protobuf generators
+        shell: pwsh
+        run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          dart pub global activate protoc_plugin 25.1.0
+          $goBin = go env GOBIN
+          if (!$goBin) { $goBin = Join-Path (go env GOPATH) 'bin' }
+          $pubCache = $env:PUB_CACHE
+          if (!$pubCache) { $pubCache = Join-Path $env:LOCALAPPDATA 'Pub/Cache' }
+          $goBin | Out-File -FilePath $env:GITHUB_PATH -Append
+          (Join-Path $pubCache 'bin') | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Test and build Windows bundle
+        shell: pwsh
+        run: ./packaging/windows/build.ps1 -Test
+      - name: Smoke-test Windows service installation
+        shell: pwsh
+        run: |
+          $smokeDir = Join-Path $env:RUNNER_TEMP 'vpnclient-smoke'
+          Expand-Archive -Path packaging/windows/out/vpnclient_0.1.0_windows_x64.zip -DestinationPath $smokeDir
+          $setup = Join-Path $smokeDir 'setup.ps1'
+          try {
+            & $setup
+            if ((Get-Service -Name VpnClient).Status -ne 'Running') {
+              throw 'The installed VPN service is not running'
+            }
+          } finally {
+            if (Get-Service -Name VpnClient -ErrorAction SilentlyContinue) {
+              & $setup -Uninstall
+            }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          archive: false
+          path: packaging/windows/out/vpnclient_0.1.0_windows_x64.zip
+          if-no-files-found: error

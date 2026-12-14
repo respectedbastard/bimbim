@@ -20,3 +20,6 @@
 
 # Flutter generated l10n
 /app/lib/l10n/app_localizations*.dart
+
+# Windows packaging
+/packaging/windows/out/

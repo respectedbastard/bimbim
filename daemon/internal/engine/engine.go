@@ -32,7 +32,8 @@ type Engine interface {
 }
 
 type SingBox struct {
-	Log log.PlatformWriter
+	Log       log.PlatformWriter
+	CachePath string
 }
 
 func (e SingBox) Start(config []byte, outboundTag string) (Instance, error) {
@@ -41,6 +42,15 @@ func (e SingBox) Start(config []byte, outboundTag string) (Instance, error) {
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+	}
+	if e.CachePath != "" {
+		if options.Experimental == nil {
+			options.Experimental = &option.ExperimentalOptions{}
+		}
+		if options.Experimental.CacheFile == nil {
+			options.Experimental.CacheFile = &option.CacheFileOptions{}
+		}
+		options.Experimental.CacheFile.Path = e.CachePath
 	}
 	instance, err := box.New(box.Options{Context: ctx, Options: options, PlatformLogWriter: e.Log})
 	if err != nil {

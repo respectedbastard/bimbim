@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -406,13 +407,16 @@ func buildRoute(s *vpnv1.ConnectionSettings) (obj, error) {
 	default:
 		return nil, invalid("unknown routing mode %d", s.RoutingMode)
 	}
-	return obj{
+	route := obj{
 		"rules":                   rules,
 		"final":                   ProxyTag,
 		"auto_detect_interface":   true,
-		"default_mark":            RoutingMark,
 		"default_domain_resolver": DNSDirectTag,
-	}, nil
+	}
+	if runtime.GOOS == "linux" {
+		route["default_mark"] = RoutingMark
+	}
+	return route, nil
 }
 
 func normalizeDomains(in []string) ([]string, error) {

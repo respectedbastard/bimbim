@@ -17,15 +17,13 @@ import (
 	"strings"
 	"time"
 
-	"google.golang.org/grpc"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/protobuf/encoding/protojson"
 
 	vpnv1 "vpnclient/daemon/gen/vpn/v1"
 )
 
 func main() {
-	socket := flag.String("socket", "/run/vpnd/vpnd.sock", "path to the control socket")
+	socket := flag.String("socket", defaultSocket, "path to the local control endpoint")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "usage: vpnctl [-socket path] status|watch|logs|connect|disconnect|version [flags]")
 	}
@@ -34,7 +32,7 @@ func main() {
 		flag.Usage()
 		os.Exit(2)
 	}
-	conn, err := grpc.NewClient("unix://"+*socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := dial(*socket)
 	if err != nil {
 		fatal(err)
 	}
