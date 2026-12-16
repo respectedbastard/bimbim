@@ -19,13 +19,46 @@ enum VpnPhase {
 
 enum VpnErrorCode { invalidProfile, dnsResolve, serverUnreachable, handshake, tun, healthCheck, internal }
 
+class DnsInterface {
+  const DnsInterface(this.name, this.servers, {this.wireGuard = false});
+
+  final String name;
+  final List<String> servers;
+  final bool wireGuard;
+}
+
+class DnsDiagnostic {
+  const DnsDiagnostic({required this.beforeTunnel, required this.interfaces});
+
+  final bool beforeTunnel;
+  final List<DnsInterface> interfaces;
+}
+
 class VpnError {
-  const VpnError(this.code, this.message);
+  const VpnError(this.code, this.message, {this.dns});
 
   final VpnErrorCode code;
 
   /// Технический текст для журнала.
   final String message;
+  final DnsDiagnostic? dns;
+
+  factory VpnError.fromProto(pb.Error error) {
+    final dns = error.dnsDiagnostic;
+    return VpnError(
+      VpnState._errorCode(error.code),
+      error.message,
+      dns: error.hasDnsDiagnostic()
+          ? DnsDiagnostic(
+              beforeTunnel: dns.beforeTunnel,
+              interfaces: [
+                for (final link in dns.interfaces)
+                  DnsInterface(link.name, List.unmodifiable(link.servers), wireGuard: link.wireguard),
+              ],
+            )
+          : null,
+    );
+  }
 }
 
 class VpnState {
@@ -61,7 +94,7 @@ class VpnState {
         },
         profileId: s.profileId,
         connectedSince: s.hasConnectedSince() ? s.connectedSince.toDateTime().toLocal() : null,
-        error: s.hasLastError() ? VpnError(_errorCode(s.lastError.code), s.lastError.message) : null,
+        error: s.hasLastError() ? VpnError.fromProto(s.lastError) : null,
         killSwitchActive: s.killSwitchActive,
         reconnectAttempt: s.reconnectAttempt,
       );
@@ -105,7 +138,12 @@ abstract interface class VpnBackend {
   /// отдаёт [VpnState.unavailable] и переподключается.
   Stream<VpnState> watchState();
 
-  Stream<LogLine> watchLogs();
+  /// Null marks a new snapshot or a cleared journal.
+  Stream<LogLine?> watchLogs();
+
+  Future<void> clearLogs();
+
+  Future<({String daemon, String singBox})> versions();
 
   Future<void> connect(pb.Profile profile, pb.ConnectionSettings settings);
 

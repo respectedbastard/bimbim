@@ -19,6 +19,7 @@ service VpnDaemon {
   rpc WatchStatus(WatchStatusRequest) returns (stream Status);
   // Сначала отправляет буфер последних записей, затем новые.
   rpc WatchLogs(WatchLogsRequest) returns (stream LogEntry);
+  rpc ClearLogs(ClearLogsRequest) returns (ClearLogsResponse);
   rpc GetVersion(GetVersionRequest) returns (Version);
 }
 
@@ -151,9 +152,22 @@ enum ErrorCode {
   ERROR_CODE_INTERNAL = 7;
 }
 
+message DNSInterface {
+  string name = 1;
+  repeated string servers = 2;
+  bool wireguard = 3;
+}
+
+message DNSDiagnostic {
+  bool before_tunnel = 1;
+  // Configured DNS servers, without asserting which one received the query.
+  repeated DNSInterface interfaces = 2;
+}
+
 message Error {
   ErrorCode code = 1;
   string message = 2; // технический текст для лога; GUI показывает текст по code
+  DNSDiagnostic dns_diagnostic = 3;
 }
 
 message Status {
@@ -182,11 +196,18 @@ message LogEntry {
   google.protobuf.Timestamp time = 1;
   LogLevel level = 2;
   string message = 3;
+  // Маркер начала потока или очистки буфера. Остальные поля пусты.
+  bool reset_marker = 4;
 }
 
 message WatchLogsRequest {
   LogLevel min_level = 1;
+  // Маркер сброса перед снимком буфера и при очистке журнала.
+  bool include_reset_markers = 2;
 }
+
+message ClearLogsRequest {}
+message ClearLogsResponse {}
 
 message GetVersionRequest {}
 

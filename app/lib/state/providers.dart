@@ -37,13 +37,26 @@ final vpnPhaseProvider = Provider<VpnState>(
   (ref) => ref.watch(vpnStateProvider).value ?? VpnState.unavailable,
 );
 
-final logsProvider = StreamProvider.autoDispose<List<LogLine>>((ref) async* {
+class LogHistory {
+  const LogHistory(this.revision, this.lines);
+
+  final int revision;
+  final List<LogLine> lines;
+}
+
+final logsProvider = StreamProvider.autoDispose<LogHistory>((ref) async* {
   const limit = 1000;
   final lines = <LogLine>[];
+  var revision = 0;
   await for (final line in ref.watch(backendProvider).watchLogs()) {
-    lines.add(line);
-    if (lines.length > limit) lines.removeRange(0, lines.length - limit);
-    yield List.unmodifiable(lines);
+    if (line == null) {
+      lines.clear();
+      revision++;
+    } else {
+      lines.add(line);
+      if (lines.length > limit) lines.removeAt(0);
+    }
+    yield LogHistory(revision, List.unmodifiable(lines));
   }
 });
 

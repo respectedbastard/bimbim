@@ -1,8 +1,10 @@
 package manager
 
 import (
+	"context"
 	"errors"
 	"io"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -109,7 +111,12 @@ var fastTimings = Timings{
 func newTestManager(e *fakeEngine, ks *fakeKS) *Manager {
 	buf := logbuf.New(64)
 	buf.SetOutput(io.Discard)
-	return New(e, ks, buf, fastTimings)
+	m := New(e, ks, buf, fastTimings)
+	m.lookupIP = func(context.Context, string, string) ([]netip.Addr, error) {
+		return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
+	}
+	m.dnsInterfaces = func(context.Context) []*vpnv1.DNSInterface { return nil }
+	return m
 }
 
 var profile = &vpnv1.Profile{Id: "p1", Server: "example.com", Port: 443,
@@ -139,7 +146,7 @@ func TestConnectDisconnect(t *testing.T) {
 	ch, cancel := m.Subscribe()
 	defer cancel()
 
-	if err := m.Connect(profile, &vpnv1.ConnectionSettings{KillSwitch: true}); err != nil {
+	if err := m.Connect(context.Background(), profile, &vpnv1.ConnectionSettings{KillSwitch: true}); err != nil {
 		t.Fatal(err)
 	}
 	st, _ := waitState(t, ch, vpnv1.State_STATE_CONNECTED)
@@ -164,7 +171,7 @@ func TestDisconnectReportsKillSwitchFailureAndAllowsRetry(t *testing.T) {
 	disableErr := errors.New("nft failed")
 	ks := &fakeKS{disableErr: disableErr}
 	m := newTestManager(&fakeEngine{}, ks)
-	if err := m.Connect(profile, &vpnv1.ConnectionSettings{KillSwitch: true}); err != nil {
+	if err := m.Connect(context.Background(), profile, &vpnv1.ConnectionSettings{KillSwitch: true}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -187,9 +194,53 @@ func TestDisconnectReportsKillSwitchFailureAndAllowsRetry(t *testing.T) {
 	}
 }
 
+func TestDNSPreflightFailureLeavesTunnelAndKillSwitchOff(t *testing.T) {
+	e := &fakeEngine{}
+	ks := &fakeKS{}
+	m := newTestManager(e, ks)
+	m.lookupIP = func(_ context.Context, family, host string) ([]netip.Addr, error) {
+		if family != "ip4" || host != profile.Server {
+			t.Fatalf("lookup(%q, %q)", family, host)
+		}
+		return nil, context.DeadlineExceeded
+	}
+	m.dnsInterfaces = func(context.Context) []*vpnv1.DNSInterface {
+		return []*vpnv1.DNSInterface{{Name: "wg0", Servers: []string{"192.0.2.53"}, Wireguard: true}}
+	}
+	if err := m.Connect(context.Background(), profile, &vpnv1.ConnectionSettings{KillSwitch: true, AutoReconnect: true}); err != nil {
+		t.Fatal(err)
+	}
+	st := m.Status()
+	if st.State != vpnv1.State_STATE_DISCONNECTED || st.GetLastError().GetCode() != vpnv1.ErrorCode_ERROR_CODE_DNS_RESOLVE {
+		t.Fatalf("unexpected status: %v", st)
+	}
+	dns := st.GetLastError().GetDnsDiagnostic()
+	if !dns.GetBeforeTunnel() || len(dns.GetInterfaces()) != 1 || !dns.Interfaces[0].Wireguard {
+		t.Fatalf("unexpected diagnostic: %v", dns)
+	}
+	if ks.isEnabled() || m.session != nil {
+		t.Fatal("preflight failure started a session or enabled the kill switch")
+	}
+}
+
+func TestDNSFailureAfterPreflightIsReportedDuringConnection(t *testing.T) {
+	e := &fakeEngine{checks: []error{errors.New("lookup VPN server: context deadline exceeded")}}
+	m := newTestManager(e, &fakeKS{})
+	updates, closeUpdates := m.Subscribe()
+	defer closeUpdates()
+	if err := m.Connect(context.Background(), profile, nil); err != nil {
+		t.Fatal(err)
+	}
+	waitState(t, updates, vpnv1.State_STATE_CONNECTING)
+	st, _ := waitState(t, updates, vpnv1.State_STATE_DISCONNECTED)
+	if dns := st.GetLastError().GetDnsDiagnostic(); dns == nil || dns.BeforeTunnel {
+		t.Fatalf("unexpected DNS stage: %v", st)
+	}
+}
+
 func TestInvalidProfile(t *testing.T) {
 	m := newTestManager(&fakeEngine{}, &fakeKS{})
-	err := m.Connect(&vpnv1.Profile{Server: "example.com", Port: 443}, nil)
+	err := m.Connect(context.Background(), &vpnv1.Profile{Server: "example.com", Port: 443}, nil)
 	if !errors.Is(err, ErrInvalidProfile) {
 		t.Fatalf("want ErrInvalidProfile, got %v", err)
 	}
@@ -206,7 +257,7 @@ func TestFailureWithoutAutoReconnect(t *testing.T) {
 	ch, cancel := m.Subscribe()
 	defer cancel()
 
-	m.Connect(profile, &vpnv1.ConnectionSettings{KillSwitch: true})
+	m.Connect(context.Background(), profile, &vpnv1.ConnectionSettings{KillSwitch: true})
 	waitState(t, ch, vpnv1.State_STATE_CONNECTING)
 	st, _ := waitState(t, ch, vpnv1.State_STATE_DISCONNECTED)
 	if st.LastError.GetCode() != vpnv1.ErrorCode_ERROR_CODE_SERVER_UNREACHABLE {
@@ -224,7 +275,7 @@ func TestAutoReconnectAfterStartFailures(t *testing.T) {
 	ch, cancel := m.Subscribe()
 	defer cancel()
 
-	m.Connect(profile, &vpnv1.ConnectionSettings{KillSwitch: true, AutoReconnect: true})
+	m.Connect(context.Background(), profile, &vpnv1.ConnectionSettings{KillSwitch: true, AutoReconnect: true})
 	st, seen := waitState(t, ch, vpnv1.State_STATE_RECONNECTING)
 	if st.LastError.GetCode() != vpnv1.ErrorCode_ERROR_CODE_HANDSHAKE || !st.KillSwitchActive {
 		t.Errorf("unexpected status while reconnecting: %v (seen %v)", st, seen)
@@ -242,7 +293,7 @@ func TestWatchdogReconnects(t *testing.T) {
 	ch, cancel := m.Subscribe()
 	defer cancel()
 
-	m.Connect(profile, &vpnv1.ConnectionSettings{AutoReconnect: true})
+	m.Connect(context.Background(), profile, &vpnv1.ConnectionSettings{AutoReconnect: true})
 	waitState(t, ch, vpnv1.State_STATE_CONNECTED)
 
 	// Две проваленные проверки подряд → переподключение, затем снова успех.
@@ -263,7 +314,7 @@ func TestWakeRestartsTunnel(t *testing.T) {
 	ch, cancel := m.Subscribe()
 	defer cancel()
 
-	m.Connect(profile, &vpnv1.ConnectionSettings{})
+	m.Connect(context.Background(), profile, &vpnv1.ConnectionSettings{})
 	waitState(t, ch, vpnv1.State_STATE_CONNECTED)
 	m.Wake()
 	st, _ := waitState(t, ch, vpnv1.State_STATE_RECONNECTING)
@@ -280,7 +331,7 @@ func TestWakeRestartsTunnel(t *testing.T) {
 func TestKillSwitchFailureAbortsConnect(t *testing.T) {
 	e := &fakeEngine{}
 	m := newTestManager(e, &fakeKS{err: errors.New("nft not found")})
-	if err := m.Connect(profile, &vpnv1.ConnectionSettings{KillSwitch: true}); err == nil {
+	if err := m.Connect(context.Background(), profile, &vpnv1.ConnectionSettings{KillSwitch: true}); err == nil {
 		t.Fatal("want error")
 	}
 	if st := m.Status(); st.State != vpnv1.State_STATE_DISCONNECTED || st.LastError == nil {
@@ -297,11 +348,11 @@ func TestReconnectToAnotherProfile(t *testing.T) {
 	ch, cancel := m.Subscribe()
 	defer cancel()
 
-	m.Connect(profile, nil)
+	m.Connect(context.Background(), profile, nil)
 	waitState(t, ch, vpnv1.State_STATE_CONNECTED)
 	other := &vpnv1.Profile{Id: "p2", Server: "203.0.113.1", Port: 443,
 		Protocol: &vpnv1.Profile_Hysteria2{Hysteria2: &vpnv1.Hysteria2{Password: "x"}}}
-	m.Connect(other, nil)
+	m.Connect(context.Background(), other, nil)
 	st, _ := waitState(t, ch, vpnv1.State_STATE_CONNECTED)
 	if st.ProfileId != "p2" {
 		t.Errorf("want p2, got %s", st.ProfileId)

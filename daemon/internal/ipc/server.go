@@ -77,10 +77,13 @@ func (a *Activity) stream(srv any, ss grpc.ServerStream, _ *grpc.StreamServerInf
 	return h(srv, ss)
 }
 
-func (s *Server) Connect(_ context.Context, req *vpnv1.ConnectRequest) (*vpnv1.ConnectResponse, error) {
-	if err := s.m.Connect(req.Profile, req.Settings); err != nil {
+func (s *Server) Connect(ctx context.Context, req *vpnv1.ConnectRequest) (*vpnv1.ConnectResponse, error) {
+	if err := s.m.Connect(ctx, req.Profile, req.Settings); err != nil {
 		if errors.Is(err, manager.ErrInvalidProfile) {
 			return nil, status.Error(codes.InvalidArgument, err.Error())
+		}
+		if ctx.Err() != nil {
+			return nil, status.FromContextError(ctx.Err()).Err()
 		}
 		return nil, status.Error(codes.Internal, err.Error())
 	}
@@ -121,6 +124,12 @@ func (s *Server) WatchLogs(req *vpnv1.WatchLogsRequest, stream grpc.ServerStream
 	defer cancel()
 	minLevel := logbuf.Level(req.MinLevel)
 	send := func(e logbuf.Entry) error {
+		if e.Reset {
+			if !req.GetIncludeResetMarkers() {
+				return nil
+			}
+			return stream.Send(&vpnv1.LogEntry{ResetMarker: true})
+		}
 		if e.Level < minLevel {
 			return nil
 		}
@@ -129,6 +138,9 @@ func (s *Server) WatchLogs(req *vpnv1.WatchLogsRequest, stream grpc.ServerStream
 			Level:   vpnv1.LogLevel(e.Level),
 			Message: e.Message,
 		})
+	}
+	if err := send(logbuf.Entry{Reset: true}); err != nil {
+		return err
 	}
 	for _, e := range snapshot {
 		if err := send(e); err != nil {
@@ -148,6 +160,11 @@ func (s *Server) WatchLogs(req *vpnv1.WatchLogsRequest, stream grpc.ServerStream
 			}
 		}
 	}
+}
+
+func (s *Server) ClearLogs(context.Context, *vpnv1.ClearLogsRequest) (*vpnv1.ClearLogsResponse, error) {
+	s.log.Clear()
+	return &vpnv1.ClearLogsResponse{}, nil
 }
 
 func (s *Server) GetVersion(context.Context, *vpnv1.GetVersionRequest) (*vpnv1.Version, error) {

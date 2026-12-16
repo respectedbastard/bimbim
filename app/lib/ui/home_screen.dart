@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../core/vpn_backend.dart';
 import '../state/providers.dart';
 import 'app.dart';
+import 'connection_diagnostics.dart';
 import 'texts.dart';
 
 class HomeScreen extends ConsumerWidget {
@@ -54,6 +55,14 @@ class HomeScreen extends ConsumerWidget {
                     textAlign: TextAlign.center,
                     style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.error),
                   ),
+                ),
+                TextButton.icon(
+                  onPressed: () => showDialog<void>(
+                    context: context,
+                    builder: (_) => ConnectionDiagnostics(state: state),
+                  ),
+                  icon: const Icon(Icons.info_outline),
+                  label: Text(l10n.connectionDiagnostics),
                 ),
               ],
               const SizedBox(height: 24),

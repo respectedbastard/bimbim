@@ -42,7 +42,13 @@ class FakeBackend implements VpnBackend {
   }
 
   @override
-  Stream<LogLine> watchLogs() => const Stream.empty();
+  Stream<LogLine?> watchLogs() => const Stream.empty();
+
+  @override
+  Future<void> clearLogs() async {}
+
+  @override
+  Future<({String daemon, String singBox})> versions() async => (daemon: 'test', singBox: 'test');
 
   @override
   Future<void> connect(pb.Profile profile, pb.ConnectionSettings settings) async {

@@ -1,14 +1,16 @@
 // Package manager реализует автомат состояний подключения: запуск движка,
 // проверку доступности, переподключение с backoff и управление kill switch.
 //
-// Любое состояние, кроме DISCONNECTED, означает «пользователь хочет быть в VPN».
-// Kill switch (если включён в настройках) активен во всех этих состояниях
-// и снимается только при Disconnect или фатальной ошибке.
+// Kill switch (если включён в настройках) активируется после предварительной
+// DNS-проверки, остаётся включённым при переподключении и снимается
+// при Disconnect или фатальной ошибке.
 package manager
 
 import (
 	"context"
 	"errors"
+	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"vpnclient/daemon/internal/configbuilder"
 	"vpnclient/daemon/internal/engine"
 	"vpnclient/daemon/internal/logbuf"
+	"vpnclient/daemon/internal/netdiagnostics"
 )
 
 type KillSwitch interface {
@@ -46,10 +49,12 @@ var DefaultTimings = Timings{
 }
 
 type Manager struct {
-	engine  engine.Engine
-	ks      KillSwitch
-	log     *logbuf.Buffer
-	timings Timings
+	engine        engine.Engine
+	ks            KillSwitch
+	log           *logbuf.Buffer
+	timings       Timings
+	lookupIP      func(context.Context, string, string) ([]netip.Addr, error)
+	dnsInterfaces func(context.Context) []*vpnv1.DNSInterface
 
 	// ops сериализует Connect/Disconnect: пока одна операция ждёт остановки
 	// сессии с отпущенным mu, другая не должна вклиниться.
@@ -69,12 +74,14 @@ type session struct {
 
 func New(e engine.Engine, ks KillSwitch, log *logbuf.Buffer, t Timings) *Manager {
 	return &Manager{
-		engine:  e,
-		ks:      ks,
-		log:     log,
-		timings: t,
-		status:  &vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED},
-		subs:    make(map[chan *vpnv1.Status]struct{}),
+		engine:        e,
+		ks:            ks,
+		log:           log,
+		timings:       t,
+		lookupIP:      net.DefaultResolver.LookupNetIP,
+		dnsInterfaces: netdiagnostics.DNSInterfaces,
+		status:        &vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED},
+		subs:          make(map[chan *vpnv1.Status]struct{}),
 	}
 }
 
@@ -82,8 +89,9 @@ func New(e engine.Engine, ks KillSwitch, log *logbuf.Buffer, t Timings) *Manager
 var ErrInvalidProfile = configbuilder.ErrInvalidProfile
 
 // Connect поднимает туннель (или переключает его на новый профиль).
-// Возвращается сразу: дальнейший ход подключения виден в статусе.
-func (m *Manager) Connect(p *vpnv1.Profile, s *vpnv1.ConnectionSettings) error {
+// После предварительной DNS-проверки запускает движок асинхронно.
+// Ошибки DNS и дальнейший ход подключения видны в статусе.
+func (m *Manager) Connect(ctx context.Context, p *vpnv1.Profile, s *vpnv1.ConnectionSettings) error {
 	if s == nil {
 		s = &vpnv1.ConnectionSettings{}
 	}
@@ -104,6 +112,23 @@ func (m *Manager) Connect(p *vpnv1.Profile, s *vpnv1.ConnectionSettings) error {
 	defer m.ops.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	if m.session == nil && !m.ksActive {
+		m.mu.Unlock()
+		dnsErr := m.checkServerDNS(ctx, p.Server, s.Ipv6)
+		m.mu.Lock()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if dnsErr != nil {
+			m.log.Errorf("DNS preflight failed: %s", dnsErr.Message)
+			m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED, ProfileId: p.Id, LastError: dnsErr})
+			return nil
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	m.stopSessionLocked()
 
 	m.log.Infof("connecting to profile %s (%s:%d)", p.Id, p.Server, p.Port)
@@ -117,14 +142,47 @@ func (m *Manager) Connect(p *vpnv1.Profile, s *vpnv1.ConnectionSettings) error {
 		return err
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	sessionCtx, cancel := context.WithCancel(context.Background())
 	sess := &session{cancel: cancel, done: make(chan struct{}), wake: make(chan struct{}, 1)}
 	m.session = sess
 	go func() {
 		defer close(sess.done)
-		m.run(ctx, sess, p.Id, config, checkURL, s.AutoReconnect)
+		m.run(sessionCtx, sess, p.Id, config, checkURL, s.AutoReconnect)
 	}()
 	return nil
+}
+
+// checkServerDNS checks only resolution. The engine resolves the address again
+// when it connects, since the DNS environment can change after the TUN starts.
+func (m *Manager) checkServerDNS(ctx context.Context, host string, ipv6 bool) *vpnv1.Error {
+	host = strings.TrimSpace(host)
+	if _, err := netip.ParseAddr(host); err == nil {
+		return nil
+	}
+	family := "ip4"
+	if ipv6 {
+		family = "ip"
+	}
+	lookupCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	addresses, err := m.lookupIP(lookupCtx, family, host)
+	if err == nil && len(addresses) != 0 {
+		return nil
+	}
+	if err == nil {
+		err = errors.New("DNS returned no addresses")
+	}
+	return m.dnsError(ctx, err, true)
+}
+
+func (m *Manager) dnsError(ctx context.Context, err error, beforeTunnel bool) *vpnv1.Error {
+	infoCtx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	return &vpnv1.Error{
+		Code:          vpnv1.ErrorCode_ERROR_CODE_DNS_RESOLVE,
+		Message:       err.Error(),
+		DnsDiagnostic: &vpnv1.DNSDiagnostic{BeforeTunnel: beforeTunnel, Interfaces: m.dnsInterfaces(infoCtx)},
+	}
 }
 
 // Disconnect опускает туннель и снимает kill switch.
@@ -217,7 +275,11 @@ func (m *Manager) run(ctx context.Context, sess *session, profileID string, conf
 		if woke {
 			m.log.Infof("system resumed, restarting tunnel")
 		} else {
-			lastErr = &vpnv1.Error{Code: Classify(err), Message: err.Error()}
+			code := Classify(err)
+			lastErr = &vpnv1.Error{Code: code, Message: err.Error()}
+			if code == vpnv1.ErrorCode_ERROR_CODE_DNS_RESOLVE {
+				lastErr = m.dnsError(ctx, err, false)
+			}
 			m.log.Errorf("connection failed: %v", err)
 			// Без автопереподключения (или при ошибке в конфиге) повторять нечего.
 			if !autoReconnect || errors.Is(err, engine.ErrConfig) {

@@ -54,21 +54,37 @@ class DaemonBackend implements VpnBackend {
   }
 
   @override
-  Stream<LogLine> watchLogs() async* {
+  Stream<LogLine?> watchLogs() async* {
     while (true) {
       try {
-        await for (final e in _client.watchLogs(pb.WatchLogsRequest())) {
-          yield LogLine(
-            e.time.toDateTime().toLocal(),
-            e.level.name.replaceFirst('LOG_LEVEL_', ''),
-            e.message,
-          );
+        await for (final e in _client.watchLogs(pb.WatchLogsRequest(includeResetMarkers: true))) {
+          yield e.resetMarker
+              ? null
+              : LogLine(
+                  e.time.toDateTime().toLocal(),
+                  e.level.name.replaceFirst('LOG_LEVEL_', ''),
+                  e.message,
+                );
         }
       } on GrpcError {
         // см. watchState
       }
       await Future<void>.delayed(_retryDelay);
     }
+  }
+
+  @override
+  Future<void> clearLogs() => _call(
+        () => _client.clearLogs(pb.ClearLogsRequest(), options: CallOptions(timeout: _callTimeout)),
+      );
+
+  @override
+  Future<({String daemon, String singBox})> versions() async {
+    final version = await _client.getVersion(
+      pb.GetVersionRequest(),
+      options: CallOptions(timeout: const Duration(seconds: 2)),
+    );
+    return (daemon: version.daemon, singBox: version.singBox);
   }
 
   @override

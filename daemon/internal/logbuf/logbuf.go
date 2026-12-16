@@ -38,6 +38,7 @@ type Entry struct {
 	Time    time.Time
 	Level   Level
 	Message string
+	Reset   bool
 }
 
 type Buffer struct {
@@ -89,6 +90,26 @@ func (b *Buffer) add(e Entry, echo bool) {
 		case ch <- e:
 		default: // медленный подписчик теряет записи, но не тормозит демон
 		}
+	}
+}
+
+// Clear drops the journal history and orders a reset before all new entries.
+func (b *Buffer) Clear() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	clear(b.entries)
+	b.next = 0
+	b.full = false
+	for ch := range b.subs {
+		// Dropping the backlog guarantees room for the reset even if a
+		// subscriber is slow. The subscriber may still be reading.
+		for range len(ch) {
+			select {
+			case <-ch:
+			default:
+			}
+		}
+		ch <- Entry{Reset: true}
 	}
 }
 
