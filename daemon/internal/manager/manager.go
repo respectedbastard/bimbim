@@ -11,6 +11,7 @@ import (
 	"errors"
 	"net"
 	"net/netip"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -26,7 +27,7 @@ import (
 )
 
 type KillSwitch interface {
-	Enable() error
+	Enable(full bool, coexistence configbuilder.Coexistence) error
 	Disable() error
 }
 
@@ -53,17 +54,20 @@ type Manager struct {
 	ks            KillSwitch
 	log           *logbuf.Buffer
 	timings       Timings
+	coexistence   configbuilder.Coexistence
 	lookupIP      func(context.Context, string, string) ([]netip.Addr, error)
 	dnsInterfaces func(context.Context) []*vpnv1.DNSInterface
 
 	// ops сериализует Connect/Disconnect: пока одна операция ждёт остановки
 	// сессии с отпущенным mu, другая не должна вклиниться.
-	ops      sync.Mutex
-	mu       sync.Mutex
-	status   *vpnv1.Status
-	subs     map[chan *vpnv1.Status]struct{}
-	session  *session
-	ksActive bool
+	ops            sync.Mutex
+	mu             sync.Mutex
+	status         *vpnv1.Status
+	subs           map[chan *vpnv1.Status]struct{}
+	session        *session
+	ksActive       bool
+	firewallActive bool
+	firewallRules  configbuilder.Coexistence
 }
 
 type session struct {
@@ -72,12 +76,13 @@ type session struct {
 	wake   chan struct{}
 }
 
-func New(e engine.Engine, ks KillSwitch, log *logbuf.Buffer, t Timings) *Manager {
+func New(e engine.Engine, ks KillSwitch, log *logbuf.Buffer, t Timings, coexistence configbuilder.Coexistence) *Manager {
 	return &Manager{
 		engine:        e,
 		ks:            ks,
 		log:           log,
 		timings:       t,
+		coexistence:   coexistence,
 		lookupIP:      net.DefaultResolver.LookupNetIP,
 		dnsInterfaces: netdiagnostics.DNSInterfaces,
 		status:        &vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED},
@@ -95,7 +100,11 @@ func (m *Manager) Connect(ctx context.Context, p *vpnv1.Profile, s *vpnv1.Connec
 	if s == nil {
 		s = &vpnv1.ConnectionSettings{}
 	}
-	config, err := configbuilder.Build(p, s)
+	coexistence, err := configbuilder.ResolveCoexistence(s.Coexistence, m.coexistence)
+	var config []byte
+	if err == nil {
+		config, err = configbuilder.BuildWithCoexistence(p, s, coexistence)
+	}
 	if err != nil {
 		m.log.Errorf("connect rejected: %v", err)
 		m.update(func(st *vpnv1.Status) {
@@ -113,7 +122,9 @@ func (m *Manager) Connect(ctx context.Context, p *vpnv1.Profile, s *vpnv1.Connec
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if m.session == nil && !m.ksActive {
+	// With coexistence the engine resolves the server using its own bootstrap
+	// DNS. The OS resolver can still have multiple VPNs configured as default.
+	if m.session == nil && !m.firewallActive && !coexistence.Enabled() {
 		m.mu.Unlock()
 		dnsErr := m.checkServerDNS(ctx, p.Server, s.Ipv6)
 		m.mu.Lock()
@@ -133,13 +144,16 @@ func (m *Manager) Connect(ctx context.Context, p *vpnv1.Profile, s *vpnv1.Connec
 
 	m.log.Infof("connecting to profile %s (%s:%d)", p.Id, p.Server, p.Port)
 	m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_CONNECTING, ProfileId: p.Id})
-	if err := m.setKillSwitchLocked(s.KillSwitch); err != nil {
+	if err := m.setFirewallLocked(s.KillSwitch, coexistence); err != nil {
 		// Пользователь просил гарантию от утечек, а дать её мы не можем.
 		m.setLocked(&vpnv1.Status{
 			State: vpnv1.State_STATE_DISCONNECTED, ProfileId: p.Id,
 			LastError: &vpnv1.Error{Code: vpnv1.ErrorCode_ERROR_CODE_INTERNAL, Message: "kill switch: " + err.Error()},
 		})
 		return err
+	}
+	if coexistence.Enabled() {
+		m.log.Infof("VPN coexistence enabled (%d links, %d endpoints)", len(coexistence.Links), len(coexistence.Endpoints))
 	}
 
 	sessionCtx, cancel := context.WithCancel(context.Background())
@@ -191,7 +205,7 @@ func (m *Manager) Disconnect() error {
 	defer m.ops.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.session == nil && !m.ksActive {
+	if m.session == nil && !m.firewallActive {
 		return nil
 	}
 	m.log.Infof("disconnecting")
@@ -199,7 +213,7 @@ func (m *Manager) Disconnect() error {
 	m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTING, ProfileId: profileID, KillSwitchActive: m.ksActive})
 	m.stopSessionLocked()
 
-	err := m.setKillSwitchLocked(false)
+	err := m.setFirewallLocked(false, configbuilder.Coexistence{})
 	st := &vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED, ProfileId: profileID, KillSwitchActive: m.ksActive}
 	if err != nil {
 		m.log.Errorf("disable kill switch: %v", err)
@@ -344,7 +358,7 @@ func (m *Manager) fail(sess *session, profileID string, lastErr *vpnv1.Error) {
 		return // сессию уже заменили или остановили
 	}
 	m.session = nil
-	if err := m.setKillSwitchLocked(false); err != nil {
+	if err := m.setFirewallLocked(false, configbuilder.Coexistence{}); err != nil {
 		m.log.Errorf("disable kill switch: %v", err)
 	}
 	m.setLocked(&vpnv1.Status{State: vpnv1.State_STATE_DISCONNECTED, ProfileId: profileID, LastError: lastErr})
@@ -368,24 +382,29 @@ func (m *Manager) stopSessionLocked() {
 	m.mu.Lock()
 }
 
-func (m *Manager) setKillSwitchLocked(enabled bool) error {
-	if enabled == m.ksActive {
+func (m *Manager) setFirewallLocked(killSwitch bool, coexistence configbuilder.Coexistence) error {
+	active := killSwitch || len(coexistence.Links) > 0
+	if !active {
+		coexistence = configbuilder.Coexistence{}
+	}
+	if active == m.firewallActive && killSwitch == m.ksActive && reflect.DeepEqual(coexistence, m.firewallRules) {
 		return nil
 	}
 	var err error
-	if enabled {
-		err = m.ks.Enable()
-		if err == nil {
-			m.log.Infof("kill switch enabled")
-		}
+	if active {
+		err = m.ks.Enable(killSwitch, coexistence)
 	} else {
 		err = m.ks.Disable()
-		if err == nil {
-			m.log.Infof("kill switch disabled")
-		}
 	}
 	if err == nil {
-		m.ksActive = enabled
+		if killSwitch {
+			m.log.Infof("kill switch enabled")
+		} else if m.ksActive {
+			m.log.Infof("kill switch disabled")
+		}
+		m.ksActive = killSwitch
+		m.firewallActive = active
+		m.firewallRules = coexistence
 	}
 	return err
 }

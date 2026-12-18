@@ -8,6 +8,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:vpnclient/core/storage.dart';
 import 'package:vpnclient/core/vpn_backend.dart';
+import 'package:vpnclient/domain/coexistence.dart';
 import 'package:vpnclient/domain/settings.dart';
 import 'package:vpnclient/gen/vpn/v1/daemon.pb.dart' as pb;
 import 'package:vpnclient/state/providers.dart';
@@ -63,6 +64,45 @@ void main() {
     expect(settings.bypassDomains, ['example.ru']);
     expect(settings.killSwitch, isTrue);
   });
+
+  test('геопрофиль сохраняет наборы и ручные домены после быстрых изменений', () async {
+    final c = make();
+    final notifier = c.read(settingsProvider.notifier);
+    await Future.wait([
+      notifier.change((s) => s.copyWith(routingMode: RoutingMode.geo)),
+      notifier.change((s) => s.copyWith(bypassRuleSets: ['geoip-ru', 'geosite-cn'])),
+      notifier.change((s) => s.copyWith(bypassDomains: ['office.example'])),
+    ]);
+    final settings = await c.read(settingsRepositoryProvider).load();
+    final request = settings.toConnectionSettings();
+    expect(request.routingMode, pb.RoutingMode.ROUTING_MODE_BYPASS_GEO);
+    expect(request.bypassRuleSets, ['geoip-ru', 'geosite-cn']);
+    expect(request.bypassDomains, ['office.example']);
+    expect(settings.copyWith(routingMode: RoutingMode.full).toConnectionSettings().bypassRuleSets, isEmpty);
+  });
+
+  test('совместимость сохраняется и отправляется при следующем подключении', () async {
+    final c = make();
+    await c.read(serversProvider.notifier).importText('vless://$testUuid@a.com:443?security=tls');
+    final repo = c.read(settingsRepositoryProvider);
+    expect((await repo.load()).toConnectionSettings().hasCoexistence(), isFalse);
+    await c.read(settingsProvider.notifier).change((settings) => settings.copyWith(
+      coexistence: const CoexistenceSettings(
+        enabled: true,
+        endpoints: ['udp://203.0.113.8:1194'],
+        links: [CoexistenceLink(
+          interfaceName: 'tun0', networks: ['10.30.0.0/24'],
+          domains: ['office.example'], dns: '10.30.0.2',
+        )],
+      ),
+    ));
+    final saved = (await repo.load()).toConnectionSettings().coexistence;
+    await c.read(connectionControllerProvider).connect();
+    final sent = backend.connects.single.$2.coexistence;
+    expect(sent, saved);
+    expect(sent.links.single.interfaceName, 'tun0');
+    expect(sent.endpoints.single, 'udp://203.0.113.8:1194');
+  }, skip: !Platform.isLinux);
 
   test('на платформе без kill switch профиль подключается с выключенной блокировкой', () async {
     final c = make(killSwitchSupported: false);

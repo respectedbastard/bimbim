@@ -20,6 +20,8 @@ import (
 
 const (
 	TunInterface = "vpn0"
+	tunIPv4      = "172.19.0.1/30"
+	tunIPv6      = "fdfe:dcba:9876::1/126"
 	// RoutingMark ставится на все исходящие сокеты sing-box. По ней kill switch
 	// отличает трафик движка (к VPN-серверу и прямому DNS) от остального.
 	RoutingMark = 0x5650
@@ -54,28 +56,39 @@ func invalid(format string, args ...any) error {
 
 // Build возвращает JSON-конфиг sing-box.
 func Build(p *vpnv1.Profile, s *vpnv1.ConnectionSettings) ([]byte, error) {
+	return BuildWithCoexistence(p, s, Coexistence{})
+}
+
+func BuildWithCoexistence(p *vpnv1.Profile, s *vpnv1.ConnectionSettings, coexistence Coexistence) ([]byte, error) {
 	if p == nil {
 		return nil, invalid("profile is empty")
 	}
 	if s == nil {
 		s = &vpnv1.ConnectionSettings{}
 	}
-	proxy, err := buildOutbound(p)
+	var proxy obj
+	var xray *xrayOutbound
+	var err error
+	if p.GetVless().GetTransport().GetXhttp() != nil {
+		xray, err = buildXrayOutbound(p)
+	} else {
+		proxy, err = buildOutbound(p)
+	}
 	if err != nil {
 		return nil, err
 	}
-	dns, err := buildDNS(s)
+	bypass, err := buildRoutingBypass(s)
 	if err != nil {
 		return nil, err
 	}
-	route, err := buildRoute(s)
+	dns, err := buildDNS(s, coexistence, bypass)
 	if err != nil {
 		return nil, err
 	}
 
-	address := []string{"172.19.0.1/30"}
+	address := []string{tunIPv4}
 	if s.Ipv6 {
-		address = append(address, "fdfe:dcba:9876::1/126")
+		address = append(address, tunIPv6)
 	}
 	tun := obj{
 		"type":           "tun",
@@ -87,7 +100,7 @@ func Build(p *vpnv1.Profile, s *vpnv1.ConnectionSettings) ([]byte, error) {
 		// Без strict_route трафик, который TUN не умеет принять (например, IPv6
 		// при выключенном IPv6), ушёл бы мимо туннеля.
 		"strict_route":          true,
-		"route_exclude_address": PrivateRanges,
+		"route_exclude_address": coexistence.excludedRoutes(),
 		"stack":                 "system",
 	}
 
@@ -99,7 +112,10 @@ func Build(p *vpnv1.Profile, s *vpnv1.ConnectionSettings) ([]byte, error) {
 			proxy,
 			obj{"type": "direct", "tag": DirectTag},
 		},
-		"route": route,
+		"route": buildRoute(bypass),
+	}
+	if xray != nil {
+		config[xrayConfigKey] = xray
 	}
 	return json.Marshal(config)
 }
@@ -306,7 +322,7 @@ func buildTransport(t *vpnv1.Transport) (obj, error) {
 	}
 }
 
-func buildDNS(s *vpnv1.ConnectionSettings) (obj, error) {
+func buildDNS(s *vpnv1.ConnectionSettings, coexistence Coexistence, bypass routingBypass) (obj, error) {
 	remote, err := ParseDNSServer(s.DnsServer)
 	if err != nil {
 		return nil, err
@@ -318,13 +334,20 @@ func buildDNS(s *vpnv1.ConnectionSettings) (obj, error) {
 		remote["domain_resolver"] = DNSDirectTag
 	}
 
-	var rules []any
-	if s.RoutingMode == vpnv1.RoutingMode_ROUTING_MODE_BYPASS_LIST && len(s.BypassDomains) > 0 {
-		domains, err := normalizeDomains(s.BypassDomains)
+	direct := obj{"type": "local"}
+	if coexistence.Enabled() {
+		direct, err = ParseDNSServer(coexistence.BootstrapDNS)
 		if err != nil {
 			return nil, err
 		}
-		rules = append(rules, obj{"domain_suffix": domains, "action": "route", "server": DNSDirectTag})
+	}
+	direct["tag"] = DNSDirectTag
+	servers, rules := coexistence.splitDNS()
+	if len(bypass.domains) > 0 {
+		rules = append(rules, obj{"domain_suffix": bypass.domains, "action": "route", "server": DNSDirectTag})
+	}
+	if len(bypass.domainTags) > 0 {
+		rules = append(rules, obj{"rule_set": bypass.domainTags, "action": "route", "server": DNSDirectTag})
 	}
 
 	strategy := "ipv4_only"
@@ -332,10 +355,7 @@ func buildDNS(s *vpnv1.ConnectionSettings) (obj, error) {
 		strategy = "prefer_ipv4"
 	}
 	dns := obj{
-		"servers": []any{
-			obj{"type": "local", "tag": DNSDirectTag},
-			remote,
-		},
+		"servers":  append([]any{direct, remote}, servers...),
 		"final":    DNSRemoteTag,
 		"strategy": strategy,
 	}
@@ -388,24 +408,20 @@ func ParseDNSServer(raw string) (obj, error) {
 	return out, nil
 }
 
-func buildRoute(s *vpnv1.ConnectionSettings) (obj, error) {
+func buildRoute(bypass routingBypass) obj {
 	rules := []any{
 		obj{"action": "sniff"},
 		obj{"protocol": "dns", "action": "hijack-dns"},
 		obj{"ip_is_private": true, "action": "route", "outbound": DirectTag},
 	}
-	switch s.RoutingMode {
-	case vpnv1.RoutingMode_ROUTING_MODE_UNSPECIFIED, vpnv1.RoutingMode_ROUTING_MODE_FULL:
-	case vpnv1.RoutingMode_ROUTING_MODE_BYPASS_LIST:
-		if len(s.BypassDomains) > 0 {
-			domains, err := normalizeDomains(s.BypassDomains)
-			if err != nil {
-				return nil, err
-			}
-			rules = append(rules, obj{"domain_suffix": domains, "action": "route", "outbound": DirectTag})
-		}
-	default:
-		return nil, invalid("unknown routing mode %d", s.RoutingMode)
+	if len(bypass.domains) > 0 {
+		rules = append(rules, obj{"domain_suffix": bypass.domains, "action": "route", "outbound": DirectTag})
+	}
+	if len(bypass.domainTags) > 0 {
+		rules = append(rules, obj{"rule_set": bypass.domainTags, "action": "route", "outbound": DirectTag})
+	}
+	if len(bypass.ipTags) > 0 {
+		rules = append(rules, obj{"rule_set": bypass.ipTags, "action": "route", "outbound": DirectTag})
 	}
 	route := obj{
 		"rules":                   rules,
@@ -416,7 +432,10 @@ func buildRoute(s *vpnv1.ConnectionSettings) (obj, error) {
 	if runtime.GOOS == "linux" {
 		route["default_mark"] = RoutingMark
 	}
-	return route, nil
+	if len(bypass.ruleSets) > 0 {
+		route["rule_set"] = bypass.ruleSets
+	}
+	return route
 }
 
 func normalizeDomains(in []string) ([]string, error) {

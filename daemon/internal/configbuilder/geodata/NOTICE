@@ -1,0 +1,19 @@
+GeoIP
+-----
+IP Geolocation by DB-IP (https://db-ip.com/).
+Data: IP to Country Lite, December 2026.
+Source: https://download.db-ip.com/free/dbip-country-lite-2026-12.csv.gz
+License: Creative Commons Attribution 4.0 International
+https://creativecommons.org/licenses/by/4.0/
+
+The RU and CN address ranges were selected from the CSV, merged into CIDR
+prefixes, and compiled to sing-box rule-set format version 3.
+
+GeoSite
+-------
+The category-ru and geolocation-cn SRS files were copied from SagerNet's
+sing-geosite rule-set branch at commit e84d8dfb9b64a0163b939ad941d003449e069c05.
+https://github.com/SagerNet/sing-geosite/tree/e84d8dfb9b64a0163b939ad941d003449e069c05
+SagerNet's generator is GPL-3.0-or-later. The underlying domain lists are
+from https://github.com/v2fly/domain-list-community under the MIT license.
+See the accompanying domain-list license.

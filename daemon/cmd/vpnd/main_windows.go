@@ -13,6 +13,7 @@ import (
 	"golang.org/x/sys/windows/svc/eventlog"
 	"google.golang.org/grpc"
 
+	"vpnclient/daemon/internal/configbuilder"
 	"vpnclient/daemon/internal/engine"
 	"vpnclient/daemon/internal/ipc"
 	"vpnclient/daemon/internal/logbuf"
@@ -37,7 +38,7 @@ func main() {
 // Windows preview: refuse requests for a kill switch until filtering is implemented.
 type unavailableKillSwitch struct{}
 
-func (unavailableKillSwitch) Enable() error {
+func (unavailableKillSwitch) Enable(bool, configbuilder.Coexistence) error {
 	return errors.New("kill switch is not available on Windows")
 }
 func (unavailableKillSwitch) Disable() error { return nil }
@@ -67,7 +68,7 @@ func serveWindows(requests <-chan svc.ChangeRequest, updates chan<- svc.Status) 
 
 	log := logbuf.New(1000)
 	log.Infof("vpnd %s starting (sing-box %s)", version.Daemon, C.Version)
-	m := manager.New(engine.SingBox{Log: logbuf.SingBoxWriter{Buffer: log}, CachePath: cache}, unavailableKillSwitch{}, log, manager.DefaultTimings)
+	m := manager.New(engine.SingBox{Log: logbuf.SingBoxWriter{Buffer: log}, CachePath: cache}, unavailableKillSwitch{}, log, manager.DefaultTimings, configbuilder.Coexistence{})
 	listener, err := wincontrol.Listen()
 	if err != nil {
 		return err

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
@@ -63,17 +64,23 @@ final logsProvider = StreamProvider.autoDispose<LogHistory>((ref) async* {
 // ---------- Настройки ----------
 
 class SettingsNotifier extends AsyncNotifier<AppSettings> {
+  Future<void> _pendingChanges = Future.value();
+
   @override
   Future<AppSettings> build() => ref.watch(settingsRepositoryProvider).load();
 
-  Future<void> change(AppSettings Function(AppSettings) f) async {
-    final previous = await future;
-    final next = f(previous);
-    state = AsyncData(next);
-    await ref.read(settingsRepositoryProvider).save(next);
-    if (next.launchAtLogin != previous.launchAtLogin) {
-      await ref.read(autostartProvider).set(next.launchAtLogin);
-    }
+  Future<void> change(AppSettings Function(AppSettings) f) {
+    final operation = _pendingChanges.then((_) async {
+      final previous = await future;
+      final next = f(previous);
+      state = AsyncData(next);
+      await ref.read(settingsRepositoryProvider).save(next);
+      if (next.launchAtLogin != previous.launchAtLogin) {
+        await ref.read(autostartProvider).set(next.launchAtLogin);
+      }
+    });
+    _pendingChanges = operation.then<void>((_) {}, onError: (Object _) {});
+    return operation;
   }
 }
 
@@ -219,7 +226,10 @@ class ConnectionController {
     final killSwitchSupported = _ref.read(killSwitchSupportedProvider);
     await _ref.read(backendProvider).connect(
           server.profile,
-          settings.toConnectionSettings(killSwitchSupported: killSwitchSupported),
+          settings.toConnectionSettings(
+            killSwitchSupported: killSwitchSupported,
+            coexistenceSupported: Platform.isLinux,
+          ),
         );
   }
 

@@ -12,6 +12,20 @@ OUT=$PKG/out
 STAGE=$OUT/vpnclient_${VERSION}_${ARCH}
 BUNDLE=$ROOT/app/build/linux/x64/release/bundle
 
+WORK_DIR=$(mktemp -d)
+trap 'rm -rf "$WORK_DIR"' EXIT
+
+echo "==> Xray Core"
+read -r XRAY_URL XRAY_SHA256 < <(awk '$1 == "linux-x64" { print $2, $3 }' "$PKG/../xray-release.txt")
+if [[ -n ${XRAY_ARCHIVE:-} ]]; then
+  cp -- "$XRAY_ARCHIVE" "$WORK_DIR/xray.zip"
+else
+  curl --fail --silent --show-error --location --retry 2 --connect-timeout 15 --max-time 180 \
+    --output "$WORK_DIR/xray.zip" "$XRAY_URL"
+fi
+(cd "$WORK_DIR" && printf '%s  xray.zip\n' "$XRAY_SHA256" | sha256sum --check)
+unzip -q "$WORK_DIR/xray.zip" xray LICENSE -d "$WORK_DIR/xray"
+
 echo "==> daemon"
 make -C "$ROOT/daemon" build VERSION="$VERSION"
 
@@ -23,6 +37,7 @@ echo "==> staging"
 rm -rf "$STAGE"
 install -Dm755 "$ROOT/daemon/bin/vpnd" "$STAGE/usr/lib/vpnclient/vpnd"
 install -Dm755 "$ROOT/daemon/bin/vpnctl" "$STAGE/usr/bin/vpnctl"
+install -Dm755 "$WORK_DIR/xray/xray" "$STAGE/usr/lib/vpnclient/xray"
 mkdir -p "$STAGE/usr/lib/vpnclient/app"
 cp -a "$BUNDLE/." "$STAGE/usr/lib/vpnclient/app/"
 ln -s ../lib/vpnclient/app/vpnclient "$STAGE/usr/bin/vpnclient"
@@ -35,6 +50,9 @@ for size in 48 128 256; do
   install -Dm644 "$PKG/icons/vpnclient-$size.png" "$STAGE/usr/share/icons/hicolor/${size}x${size}/apps/vpnclient.png"
 done
 install -Dm644 "$PKG/copyright" "$STAGE/usr/share/doc/vpnclient/copyright"
+install -Dm644 "$WORK_DIR/xray/LICENSE" "$STAGE/usr/share/doc/vpnclient/xray-license"
+install -Dm644 "$ROOT/daemon/internal/configbuilder/geodata/NOTICE" "$STAGE/usr/share/doc/vpnclient/geodata-notice"
+install -Dm644 "$ROOT/daemon/internal/configbuilder/geodata/LICENSE-V2Fly" "$STAGE/usr/share/doc/vpnclient/geodata-domain-list-license"
 
 # Права из рабочего каталога (umask сборщика) в пакет не переносим.
 chmod -R u=rwX,go=rX "$STAGE"
@@ -42,8 +60,7 @@ chmod 755 "$STAGE/usr/lib/vpnclient/vpnd" "$STAGE/usr/bin/vpnctl" "$STAGE/usr/li
 
 echo "==> dependencies"
 # dpkg-shlibdeps ищет debian/control в текущем каталоге.
-SHLIBS_DIR=$(mktemp -d)
-trap 'rm -rf "$SHLIBS_DIR"' EXIT
+SHLIBS_DIR=$WORK_DIR/shlibs
 mkdir -p "$SHLIBS_DIR/debian"
 printf 'Source: vpnclient\n\nPackage: vpnclient\nArchitecture: %s\n' "$ARCH" > "$SHLIBS_DIR/debian/control"
 mapfile -t ELF_FILES < <(find "$STAGE/usr/lib/vpnclient/app" -type f \( -name '*.so' -o -name vpnclient \))
@@ -69,7 +86,7 @@ Priority: optional
 Homepage: https://example.invalid/vpnclient
 Description: VPN client for VLESS and Hysteria2
  Desktop VPN client with a Flutter interface and a privileged daemon based
- on sing-box. Supports VLESS (TLS, Reality, XTLS-Vision, WebSocket, gRPC)
+ on sing-box. Supports VLESS (TLS, Reality, XTLS-Vision, WebSocket, gRPC, XHTTP)
  and Hysteria2, kill switch, DNS leak protection and domain-based bypass.
 EOF
 install -m755 "$PKG/postinst" "$PKG/prerm" "$PKG/postrm" "$STAGE/DEBIAN/"

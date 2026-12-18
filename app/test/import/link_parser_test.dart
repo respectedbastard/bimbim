@@ -72,8 +72,20 @@ void main() {
       expect(p.vless.tls.insecure, isTrue);
     });
 
+    test('импорт VLESS/XHTTP сохраняет host, path и режим', () {
+      final profile = parseLink(
+        'vless://$uuid@a.com:443?security=tls&type=xhttp&host=front.example&path=%2Ftransport&mode=stream-up',
+        id: 'xhttp',
+      );
+      final xhttp = profile.vless.transport.xhttp;
+      expect(xhttp.host, 'front.example');
+      expect(xhttp.path, '/transport');
+      expect(xhttp.mode, 'stream-up');
+    });
+
     test('неподдерживаемое и некорректное', () {
-      expectError('vless://$uuid@a.com:443?type=xhttp', LinkErrorKind.unsupportedTransport);
+      expectError('vless://$uuid@a.com:443?type=xhttp&mode=invalid', LinkErrorKind.invalidValue);
+      expectError('vless://$uuid@a.com:443?type=xhttp&flow=xtls-rprx-vision', LinkErrorKind.unsupportedSecurity);
       expectError('vless://$uuid@a.com:443?type=kcp', LinkErrorKind.unsupportedTransport);
       expectError('vless://$uuid@a.com:443?headerType=http', LinkErrorKind.unsupportedTransport);
       expectError('vless://$uuid@a.com:443?security=xtls', LinkErrorKind.unsupportedSecurity);

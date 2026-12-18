@@ -10,6 +10,7 @@ import (
 	"time"
 
 	vpnv1 "vpnclient/daemon/gen/vpn/v1"
+	"vpnclient/daemon/internal/configbuilder"
 	"vpnclient/daemon/internal/engine"
 	"vpnclient/daemon/internal/logbuf"
 )
@@ -74,7 +75,7 @@ type fakeKS struct {
 	disableErr error
 }
 
-func (k *fakeKS) Enable() error {
+func (k *fakeKS) Enable(bool, configbuilder.Coexistence) error {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.err != nil {
@@ -111,7 +112,7 @@ var fastTimings = Timings{
 func newTestManager(e *fakeEngine, ks *fakeKS) *Manager {
 	buf := logbuf.New(64)
 	buf.SetOutput(io.Discard)
-	m := New(e, ks, buf, fastTimings)
+	m := New(e, ks, buf, fastTimings, configbuilder.Coexistence{})
 	m.lookupIP = func(context.Context, string, string) ([]netip.Addr, error) {
 		return []netip.Addr{netip.MustParseAddr("192.0.2.1")}, nil
 	}
@@ -164,6 +165,30 @@ func TestConnectDisconnect(t *testing.T) {
 	}
 	if e.started != e.closed {
 		t.Errorf("instances leaked: started %d, closed %d", e.started, e.closed)
+	}
+}
+
+func TestCoexistenceOwnsFirewallAndDNSPreflight(t *testing.T) {
+	e, ks := &fakeEngine{}, &fakeKS{}
+	m := newTestManager(e, ks)
+	m.coexistence = configbuilder.Coexistence{Links: []configbuilder.ExternalVPN{
+		{Interface: "wg-work", Networks: []netip.Prefix{netip.MustParsePrefix("10.20.0.0/24")}},
+	}}
+	m.lookupIP = func(context.Context, string, string) ([]netip.Addr, error) {
+		return nil, errors.New("system DNS unusable")
+	}
+	ch, cancel := m.Subscribe()
+	defer cancel()
+	t.Cleanup(func() { _ = m.Disconnect() })
+	if err := m.Connect(context.Background(), profile, nil); err != nil {
+		t.Fatal(err)
+	}
+	st, _ := waitState(t, ch, vpnv1.State_STATE_CONNECTED)
+	if st.KillSwitchActive || !ks.isEnabled() {
+		t.Fatal("only coexistence filtering should be active")
+	}
+	if err := m.Disconnect(); err != nil || ks.isEnabled() {
+		t.Fatalf("firewall must be removed after disconnect: %v", err)
 	}
 }
 

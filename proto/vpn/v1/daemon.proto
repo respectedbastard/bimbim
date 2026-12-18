@@ -73,6 +73,7 @@ message Transport {
     GrpcTransport grpc = 2;
     HttpUpgradeTransport http_upgrade = 3;
     HttpTransport http = 4;
+    XhttpTransport xhttp = 5;
   }
 }
 
@@ -97,12 +98,19 @@ message HttpTransport {
   repeated string host = 2;
 }
 
+message XhttpTransport {
+  string path = 1;
+  string host = 2;
+  string mode = 3;
+}
+
 // ---------- Настройки подключения ----------
 
 enum RoutingMode {
   ROUTING_MODE_UNSPECIFIED = 0;
   ROUTING_MODE_FULL = 1;          // весь трафик через VPN
   ROUTING_MODE_BYPASS_LIST = 2;   // всё через VPN, кроме bypass_domains
+  ROUTING_MODE_BYPASS_GEO = 3;    // всё через VPN, кроме bypass_domains и bypass_rule_sets
 }
 
 message ConnectionSettings {
@@ -118,6 +126,25 @@ message ConnectionSettings {
   // URL для проверки доступности через туннель (ответ 204/200).
   // Пусто — значение по умолчанию демона.
   string health_check_url = 7;
+  // Absent: use daemon defaults. Present: use the app setting, including disabled.
+  VPNCoexistence coexistence = 8;
+  // Built-in rule set IDs, applied only in ROUTING_MODE_BYPASS_GEO.
+  repeated string bypass_rule_sets = 9;
+}
+
+message VPNCoexistence {
+  bool enabled = 1;
+  string bootstrap_dns = 2;
+  repeated ExternalVPNLink links = 3;
+  // One UDP or TCP endpoint per item, e.g. udp://203.0.113.8:1194.
+  repeated string endpoints = 4;
+}
+
+message ExternalVPNLink {
+  string interface_name = 1;
+  repeated string networks = 2;
+  repeated string domains = 3;
+  string dns = 4;
 }
 
 message ConnectRequest {

@@ -10,6 +10,13 @@ Copyright: SagerNet (sing-box) and VPN Client developers
 License: GPL-3+
 Comment: The daemon statically links sing-box (https://github.com/SagerNet/sing-box).
 
+Files: usr/lib/vpnclient/xray
+Copyright: XTLS and Xray-core contributors
+License: MPL-2.0
+ The license text is installed as /usr/share/doc/vpnclient/xray-license.
+Comment: The corresponding source is available from the release tagged v26.10.31
+ at https://github.com/XTLS/Xray-core/releases/tag/v26.10.31.
+
 License: GPL-3+
  This program is free software: you can redistribute it and/or modify
  it under the terms of the GNU General Public License as published by

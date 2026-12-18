@@ -42,7 +42,7 @@ if ($Uninstall) {
 }
 
 $payload = Join-Path $PSScriptRoot 'payload'
-foreach ($file in @('vpnclient.exe', 'vpnd.exe', 'vpnctl.exe', 'flutter_windows.dll', 'data')) {
+foreach ($file in @('vpnclient.exe', 'vpnd.exe', 'vpnctl.exe', 'xray.exe', 'flutter_windows.dll', 'data')) {
     if (!(Test-Path -LiteralPath (Join-Path $payload $file))) { throw "Incomplete bundle: $file is missing." }
 }
 if (!$service -and (Test-Path -LiteralPath $install)) {

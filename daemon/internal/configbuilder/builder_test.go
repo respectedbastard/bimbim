@@ -138,13 +138,16 @@ func TestBuildBypassRules(t *testing.T) {
 
 func TestBuildFullModeIgnoresBypassList(t *testing.T) {
 	data, err := Build(vlessProfile(&vpnv1.Vless{Uuid: testUUID}), &vpnv1.ConnectionSettings{
-		RoutingMode: vpnv1.RoutingMode_ROUTING_MODE_FULL, BypassDomains: []string{"example.ru"},
+		RoutingMode: vpnv1.RoutingMode_ROUTING_MODE_FULL, BypassDomains: []string{"example.ru"}, BypassRuleSets: []string{"geoip-ru"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(string(data), "example.ru") {
 		t.Errorf("full mode must not contain bypass domains: %s", data)
+	}
+	if strings.Contains(string(data), "geoip-ru") {
+		t.Error("full mode must ignore saved geo rule sets")
 	}
 	if got := strings.Contains(string(data), `"default_mark":`); got != (runtime.GOOS == "linux") {
 		t.Errorf("default_mark present = %t on %s", got, runtime.GOOS)

@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../domain/settings.dart';
 import '../state/providers.dart';
+import 'advanced_settings_screen.dart';
 import 'logs_screen.dart';
 import 'texts.dart';
 
@@ -56,10 +58,11 @@ class _SettingsList extends ConsumerWidget {
             children: [
               RadioListTile(value: RoutingMode.full, title: Text(l10n.routingFull)),
               RadioListTile(value: RoutingMode.bypass, title: Text(l10n.routingBypass)),
+              RadioListTile(value: RoutingMode.geo, title: Text(l10n.routingGeo)),
             ],
           ),
         ),
-        if (settings.routingMode == RoutingMode.bypass)
+        if (settings.routingMode != RoutingMode.full)
           Padding(
             padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
             child: _TextSetting(
@@ -70,6 +73,44 @@ class _SettingsList extends ConsumerWidget {
               onSave: (v) => change((s) => s.copyWith(
                     bypassDomains: v.split('\n').map((d) => d.trim()).where((d) => d.isNotEmpty).toList(),
                   )),
+            ),
+          ),
+        if (settings.routingMode == RoutingMode.geo)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(l10n.routingGeoRules, style: theme.textTheme.titleSmall),
+                const SizedBox(height: 4),
+                Text(l10n.routingGeoRulesHint, style: theme.textTheme.bodySmall),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final (id, label) in [
+                      ('geoip-ru', l10n.routingGeoIpRu),
+                      ('geosite-ru', l10n.routingGeoSiteRu),
+                      ('geoip-cn', l10n.routingGeoIpCn),
+                      ('geosite-cn', l10n.routingGeoSiteCn),
+                    ])
+                      FilterChip(
+                        label: Text(label),
+                        selected: settings.bypassRuleSets.contains(id),
+                        onSelected: (enabled) => change((current) {
+                          final selected = current.bypassRuleSets.toSet();
+                          if (enabled) {
+                            selected.add(id);
+                          } else {
+                            selected.remove(id);
+                          }
+                          return current.copyWith(bypassRuleSets: selected.toList());
+                        }),
+                      ),
+                  ],
+                ),
+              ],
             ),
           ),
         _Header(l10n.sectionDns),
@@ -123,6 +164,15 @@ class _SettingsList extends ConsumerWidget {
           ),
         ),
         const Divider(),
+        if (Platform.isLinux)
+          ListTile(
+            leading: const Icon(Icons.tune),
+            title: Text(l10n.advancedSettings),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+              builder: (_) => AdvancedSettingsScreen(settings: settings.coexistence),
+            )),
+          ),
         ListTile(
           leading: const Icon(Icons.receipt_long_outlined),
           title: Text(l10n.logs),

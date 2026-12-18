@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import '../gen/vpn/v1/daemon.pb.dart';
 
 enum LinkErrorKind {
@@ -189,6 +191,10 @@ Profile _parseVless(_LinkParts p) {
   }
 
   final transport = _transport(p);
+  if (transport?.hasXhttp() == true && vless.flow.isNotEmpty) {
+    throw const LinkParseException(LinkErrorKind.unsupportedSecurity, 'XHTTP flow');
+  }
+
   if (transport != null) vless.transport = transport;
 
   return Profile(
@@ -247,6 +253,27 @@ Transport? _transport(_LinkParts p) {
       return Transport(
         httpUpgrade: HttpUpgradeTransport(path: p.param('path') ?? '/', host: p.param('host') ?? ''),
       );
+    case 'xhttp' || 'splithttp':
+      final mode = p.param('mode') ?? 'auto';
+      if (!{'auto', 'packet-up', 'stream-up', 'stream-one'}.contains(mode)) {
+        throw const LinkParseException(LinkErrorKind.invalidValue, 'mode');
+      }
+      final extra = p.param('extra');
+      if (extra != null && extra.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(extra);
+          if (decoded is! Map || decoded.isNotEmpty) {
+            throw const LinkParseException(LinkErrorKind.unsupportedTransport, 'XHTTP extra');
+          }
+        } on FormatException {
+          throw const LinkParseException(LinkErrorKind.invalidValue, 'extra');
+        }
+      }
+      return Transport(xhttp: XhttpTransport(
+        path: p.param('path') ?? '/',
+        host: p.param('host') ?? '',
+        mode: mode,
+      ));
     case 'http' || 'h2':
       final hosts = (p.param('host') ?? '').split(',').map((s) => s.trim()).where((s) => s.isNotEmpty);
       return Transport(http: HttpTransport(path: p.param('path') ?? '/', host: hosts));

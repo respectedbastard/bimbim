@@ -51,6 +51,8 @@ func run(socket string, idleExit time.Duration) error {
 	log := logbuf.New(1000)
 	log.Infof("vpnd %s starting (sing-box %s)", version.Daemon, C.Version)
 
+	const coexistencePath = "/etc/vpnclient/coexistence.json"
+	coexistence, configErr := configbuilder.LoadCoexistence(coexistencePath)
 	ks := killswitch.New(killswitch.Config{
 		TunInterface: configbuilder.TunInterface,
 		Mark:         configbuilder.RoutingMark,
@@ -61,6 +63,9 @@ func run(socket string, idleExit time.Duration) error {
 	if err := ks.Disable(); err != nil {
 		log.Warnf("remove stale kill switch: %v", err)
 	}
+	if configErr != nil {
+		return fmt.Errorf("load %s: %w", coexistencePath, configErr)
+	}
 
 	polkit, err := auth.NewPolkit(auth.Action)
 	if err != nil {
@@ -68,7 +73,7 @@ func run(socket string, idleExit time.Duration) error {
 	}
 	defer polkit.Close()
 
-	m := manager.New(engine.SingBox{Log: logbuf.SingBoxWriter{Buffer: log}}, ks, log, manager.DefaultTimings)
+	m := manager.New(engine.SingBox{Log: logbuf.SingBoxWriter{Buffer: log}}, ks, log, manager.DefaultTimings, coexistence)
 
 	listener, err := ipc.ActivationListener()
 	if err != nil {

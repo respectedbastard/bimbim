@@ -13,6 +13,8 @@ import (
 	"github.com/sagernet/sing-box/log"
 	"github.com/sagernet/sing-box/option"
 	sjson "github.com/sagernet/sing/common/json"
+
+	"vpnclient/daemon/internal/configbuilder"
 )
 
 // ErrConfig — конфиг не принят движком (ошибка в профиле или сборщике).
@@ -37,6 +39,24 @@ type SingBox struct {
 }
 
 func (e SingBox) Start(config []byte, outboundTag string) (Instance, error) {
+	var xrayPath string
+	var xrayConfig []byte
+	var xrayPort int
+	if configbuilder.HasXHTTP(config) {
+		path, err := xrayExecutable()
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		}
+		proxy, egress, err := reserveXraySOCKSPair()
+		if err != nil {
+			return nil, fmt.Errorf("%w: reserve XHTTP endpoints: %v", ErrStart, err)
+		}
+		config, xrayConfig, err = configbuilder.PrepareXHTTP(config, proxy, egress)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		}
+		xrayPath, xrayPort = path, proxy.Port
+	}
 	ctx, cancel := context.WithCancel(include.Context(context.Background()))
 	options, err := sjson.UnmarshalExtendedContext[option.Options](ctx, config)
 	if err != nil {
@@ -62,7 +82,15 @@ func (e SingBox) Start(config []byte, outboundTag string) (Instance, error) {
 		cancel()
 		return nil, fmt.Errorf("%w: %v", ErrStart, err)
 	}
-	return &singBoxInstance{box: instance, ctx: ctx, cancel: cancel, outboundTag: outboundTag}, nil
+	running := &singBoxInstance{box: instance, ctx: ctx, cancel: cancel, outboundTag: outboundTag}
+	if xrayPath != "" {
+		running.xray, err = startXray(ctx, xrayPath, xrayConfig, xrayPort)
+		if err != nil {
+			_ = running.Close()
+			return nil, fmt.Errorf("%w: %v", ErrConfig, err)
+		}
+	}
+	return running, nil
 }
 
 type singBoxInstance struct {
@@ -70,6 +98,7 @@ type singBoxInstance struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 	outboundTag string
+	xray        *xrayProcess
 }
 
 func (i *singBoxInstance) HealthCheck(timeout time.Duration, url string) error {
@@ -86,5 +115,8 @@ func (i *singBoxInstance) HealthCheck(timeout time.Duration, url string) error {
 
 func (i *singBoxInstance) Close() error {
 	defer i.cancel()
+	if i.xray != nil {
+		i.xray.close()
+	}
 	return i.box.Close()
 }

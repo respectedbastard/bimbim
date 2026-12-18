@@ -9,7 +9,7 @@ import 'texts.dart';
 
 enum _Security { none, tls, reality }
 
-enum _TransportType { tcp, ws, grpc, httpUpgrade, http }
+enum _TransportType { tcp, ws, grpc, httpUpgrade, http, xhttp }
 
 const _fingerprints = ['chrome', 'firefox', 'edge', 'safari', 'ios', 'android', 'random', 'randomized'];
 final _uuidRe = RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$');
@@ -42,8 +42,12 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
     Transport_Kind.grpc => _TransportType.grpc,
     Transport_Kind.httpUpgrade => _TransportType.httpUpgrade,
     Transport_Kind.http => _TransportType.http,
+    Transport_Kind.xhttp => _TransportType.xhttp,
     Transport_Kind.notSet => _TransportType.tcp,
   };
+  late String _xhttpMode = _original.vless.transport.xhttp.mode.isEmpty
+      ? 'auto'
+      : _original.vless.transport.xhttp.mode;
   late String _flow = _original.vless.flow;
   late String _fingerprint = _tlsOf(_original).utlsFingerprint;
   late bool _insecure = _tlsOf(_original).insecure;
@@ -72,6 +76,7 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
         Transport_Kind.ws => t.ws.path,
         Transport_Kind.httpUpgrade => t.httpUpgrade.path,
         Transport_Kind.http => t.http.path,
+        Transport_Kind.xhttp => t.xhttp.path,
         _ => '',
       };
 
@@ -79,6 +84,7 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
         Transport_Kind.ws => t.ws.host,
         Transport_Kind.httpUpgrade => t.httpUpgrade.host,
         Transport_Kind.http => t.http.host.join(','),
+        Transport_Kind.xhttp => t.xhttp.host,
         _ => '',
       };
 
@@ -117,7 +123,7 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
       final v = _original.hasVless() ? _original.vless.deepCopy() : Vless();
       v
         ..uuid = _uuid.text.trim().toLowerCase()
-        ..flow = _flow;
+        ..flow = _transport == _TransportType.xhttp ? '' : _flow;
       switch (_security) {
         case _Security.none:
           v.clearTls();
@@ -143,6 +149,12 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
           v.transport = Transport(httpUpgrade: HttpUpgradeTransport(path: _path.text.trim(), host: _host.text.trim()));
         case _TransportType.http:
           v.transport = Transport(http: HttpTransport(path: _path.text.trim(), host: _split(_host.text)));
+        case _TransportType.xhttp:
+          v.transport = Transport(xhttp: XhttpTransport(
+            path: _path.text.trim(),
+            host: _host.text.trim(),
+            mode: _xhttpMode,
+          ));
       }
       p.vless = v;
     } else {
@@ -223,8 +235,9 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
             if (isVless) ...[
               _field(_uuid, l10n.fieldUuid,
                   validator: (v) => _uuidRe.hasMatch(v?.trim() ?? '') ? null : l10n.validationUuid),
-              _dropdown<String>(l10n.fieldFlow, _flow, {'': l10n.valueNone, 'xtls-rprx-vision': 'xtls-rprx-vision'},
-                  (v) => setState(() => _flow = v)),
+              if (_transport != _TransportType.xhttp)
+                _dropdown<String>(l10n.fieldFlow, _flow, {'': l10n.valueNone, 'xtls-rprx-vision': 'xtls-rprx-vision'},
+                    (v) => setState(() => _flow = v)),
               _dropdown<_Security>(
                 l10n.fieldSecurity,
                 _security,
@@ -268,6 +281,7 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
                   _TransportType.grpc: 'gRPC',
                   _TransportType.httpUpgrade: 'HTTPUpgrade',
                   _TransportType.http: 'HTTP/2',
+                  _TransportType.xhttp: 'XHTTP',
                 },
                 (v) => setState(() => _transport = v),
               ),
@@ -276,6 +290,18 @@ class _ServerEditScreenState extends ConsumerState<ServerEditScreen> {
               else if (_transport != _TransportType.tcp) ...[
                 _field(_path, l10n.fieldPath),
                 _field(_host, l10n.fieldHost),
+                if (_transport == _TransportType.xhttp)
+                  _dropdown<String>(
+                    l10n.fieldXhttpMode,
+                    _xhttpMode,
+                    const {
+                      'auto': 'auto',
+                      'packet-up': 'packet-up',
+                      'stream-up': 'stream-up',
+                      'stream-one': 'stream-one',
+                    },
+                    (v) => setState(() => _xhttpMode = v),
+                  ),
               ],
             ] else ...[
               _field(_obfsPassword, l10n.fieldObfsPassword),

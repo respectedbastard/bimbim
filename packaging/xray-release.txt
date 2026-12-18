@@ -1,0 +1,2 @@
+linux-x64 https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip e4bd9119f50ae7c41658b1abd0679ae06f98bd864a2907ff33f2f2cf7081b214
+windows-x64 https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-windows-64.zip 2e04a9995a6f2ad1b28c0bb25c708ecb2695e43a1c9c7889c4b6ac2b48cf7a6a
