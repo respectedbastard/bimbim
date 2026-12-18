@@ -80,17 +80,27 @@ void main() {
   testWidgets('без связи со службой кнопка недоступна', (tester) async {
     backend.current = VpnState.unavailable;
     await pumpApp(tester);
-    expect(find.textContaining('Не удаётся связаться со службой'), findsOneWidget);
+    expect(
+      find.textContaining(Platform.isWindows
+          ? 'Проверьте, что служба VpnClient установлена и запущена.'
+          : 'systemctl status vpnd.socket'),
+      findsOneWidget,
+    );
     await tester.tap(find.byTooltip('Подключить'));
     await tester.pump();
     expect(backend.connects, isEmpty);
   });
 
-  testWidgets('отказ polkit показывает отдельную подсказку', (tester) async {
+  testWidgets('отказ в доступе показывает подсказку для платформы', (tester) async {
     backend.current = VpnState.denied;
     await pumpApp(tester);
     expect(find.text('Нет доступа к службе'), findsOneWidget);
-    expect(find.textContaining('только из активного сеанса'), findsOneWidget);
+    expect(
+      find.textContaining(Platform.isWindows
+          ? 'из активного локального сеанса Windows'
+          : 'только из активного сеанса на этом компьютере'),
+      findsOneWidget,
+    );
     await tester.tap(find.byTooltip('Подключить'));
     await tester.pump();
     expect(backend.connects, isEmpty);

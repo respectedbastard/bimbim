@@ -214,13 +214,22 @@ void main() {
       requests++;
       return http.Response('198.51.100.7\n', 200);
     }));
-    c.listen(externalIpProvider, (_, _) {});
-    await pumpEventQueue();
-    expect(await c.read(externalIpProvider.future), '198.51.100.7');
+    final initialIp = Completer<String>();
+    final clearedIp = Completer<void>();
+    final subscription = c.listen(externalIpProvider, (_, state) {
+      if (state is! AsyncData<String?>) return;
+      final ip = state.value;
+      if (ip != null && !initialIp.isCompleted) {
+        initialIp.complete(ip);
+      } else if (ip == null && initialIp.isCompleted && !clearedIp.isCompleted) {
+        clearedIp.complete();
+      }
+    });
+    addTearDown(subscription.close);
+    expect(await initialIp.future.timeout(const Duration(seconds: 5)), '198.51.100.7');
 
     backend.emit(const VpnState(phase: VpnPhase.connecting));
-    await pumpEventQueue();
-    expect(await c.read(externalIpProvider.future), isNull);
+    await clearedIp.future.timeout(const Duration(seconds: 5));
     expect(requests, 1);
   });
 
@@ -231,8 +240,11 @@ void main() {
     await first.read(settingsProvider.notifier).change((s) => s.copyWith(autoConnect: true));
 
     final c = make(secrets: secrets);
+    final connected = backend.watchState().firstWhere(
+      (state) => state.phase == VpnPhase.connected,
+    );
     c.listen(autoConnectProvider, (_, _) {});
-    await pumpEventQueue();
+    await connected.timeout(const Duration(seconds: 5));
     expect(backend.connects, hasLength(1));
   });
 }
